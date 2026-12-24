@@ -1,0 +1,179 @@
+namespace bloodcast
+
+test "frecency_boost matches decay tiers and 400 cap" {
+    let now: u64 = 1798145000u64
+    let day: u64 = 86400u64
+    assert frecency_boost(0u64, now, now) == 0
+    assert frecency_boost(1u64, now, now) == 161
+    assert frecency_boost(1u64, now - day, now) == 121
+    assert frecency_boost(1u64, now - 2u64 * day, now) == 121
+    assert frecency_boost(1u64, now - 3u64 * day, now) == 91
+    assert frecency_boost(1u64, now - 6u64 * day, now) == 91
+    assert frecency_boost(1u64, now - 7u64 * day, now) == 61
+    assert frecency_boost(1u64, now - 29u64 * day, now) == 61
+    assert frecency_boost(1u64, now - 30u64 * day, now) == 41
+    assert frecency_boost(120u64, now, now) == 400
+    assert frecency_boost(1u64, now + 9999u64, now) == 161
+}
+
+test "record_frecency persists increments monotonic timestamps and reloads cleanly" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let path = "/state/frecency.tsv"
+        record_frecency(path, "app:/Applications/Ghostty.app", 1798145060u64)?
+        record_frecency(path, "app:/Applications/Ghostty.app", 1798145000u64)?
+        record_frecency(path, "cmd:Maximize Window", 1798145060u64)?
+        let table = load_frecency_table(path, false)?
+        assert table.len() == 2u64
+        let g = table.get("app:/Applications/Ghostty.app")?
+        assert g.count == 2u64
+        assert g.last_ts == 1798145060u64
+        let m = table.get("cmd:Maximize Window")?
+        assert m.count == 1u64
+    }
+}
+
+test "record_frecency refuses malformed duplicate and control-id files and preserves bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/state")?
+        let cases = Vec.new<str>()
+        cases.push("corrupted line without tabs\n")
+        cases.push("app:/Applications/Ghostty.app\t100\t1\napp:/Applications/Ghostty.app\t1\t1\n")
+        cases.push("app:/Applications/Ghostty.app\t1\t1\napp:/Applications/Ghostty.app\t100\t1\n")
+        cases.push("app:/Applications/Ghostty.app\t1\t1\nbadrow\n")
+        let ci: u64 = 0
+        while ci < cases.len() {
+            let p = "/state/bad_${ci}.tsv"
+            let raw = std.bytes.of_str(cases[ci])
+            std.sys.Fs.write(p, raw)?
+            let res = try record_frecency(p, "app:/Applications/Ghostty.app", 1798145000u64)
+            assert res.is_err()
+            let after = std.sys.Fs.read_text(p)?
+            assert after == cases[ci]
+            ci += 1
+        }
+        let ctrl = std.bytes.Bytes.new()
+        ctrl.push_str("app:/x")
+        ctrl.push_byte(1u8)
+        ctrl.push_str("y\t1\t1\n")
+        let ctrl_vec = std.bytes.Bytes.into_vec(move ctrl)
+        let cp = "/state/ctrl.tsv"
+        std.sys.Fs.write(cp, ctrl_vec)?
+        let cres = try record_frecency(cp, "app:/Applications/Ghostty.app", 1798145000u64)
+        assert cres.is_err()
+        let cafter = std.sys.Fs.read(cp)?
+        assert cafter.len() == ctrl_vec.len()
+    }
+}
+
+test "parse_jsonl_query accepts valid unicode and rejects malformed json" {
+    let ok = parse_jsonl_query("{\"id\":\"e1\",\"query\":\"hi \\uD83D\\uDE0A\"}")?
+    assert ok.id == "e1"
+    assert ok.query == "hi 😊"
+
+    let bad = Vec.new<str>()
+    bad.push("{\"id\":\"a\",\"query\":\"x\"}junk")
+    bad.push("{\"id\":\"a\",\"query\":\"x\",}")
+    bad.push("{\"id\":\"a\",\"query\":\"x\"")
+    bad.push("{\"id\":\"a\",\"query\":\"x\",\"query\":\"y\"}")
+    bad.push("{\"id\":\"a\",\"query\":\"\\ud800\\u0041\"}")
+    bad.push("{\"id\":\"a\",\"query\":\"\\u+041\"}")
+    bad.push("{\"id\":\"a\",\"query\":\"\\udc00\"}")
+    bad.push("{\"id\":\"a\",\"query\":\"x\",\"extra\":\"z\"}")
+    let i: u64 = 0
+    while i < bad.len() {
+        let r = try parse_jsonl_query(bad[i])
+        assert r.is_err()
+        i += 1
+    }
+}
+
+test "extract_initials handles CamelCase all-caps words hyphens and skips Unicode" {
+    let btt = extract_initials("BetterTouchTool")
+    assert btt.len() == 3u64
+    assert btt[0] == 98u8
+    assert btt[1] == 116u8
+    assert btt[2] == 116u8
+
+    let lms = extract_initials("LM Studio")
+    assert lms.len() == 3u64
+    assert lms[0] == 108u8
+    assert lms[1] == 109u8
+    assert lms[2] == 115u8
+
+    let pdfe = extract_initials("PDF Expert")
+    assert pdfe.len() == 4u64
+    assert pdfe[0] == 112u8
+    assert pdfe[1] == 100u8
+    assert pdfe[2] == 102u8
+    assert pdfe[3] == 101u8
+
+    let ke = extract_initials("Karabiner-Elements")
+    assert ke.len() == 2u64
+    assert ke[0] == 107u8
+    assert ke[1] == 101u8
+
+    let uni = extract_initials("Caféine")
+    assert uni.len() == 0u64
+}
+
+test "bitmask prefilter preserves ASCII and Unicode soundness" {
+    let em = compute_entry_mask("Google Chrome")
+    let qm = compute_mask("gc")
+    assert (em & qm) == qm
+
+    let qm_miss = compute_mask("xz")
+    assert (em & qm_miss) != qm_miss
+
+    let uni = compute_entry_mask("Café")
+    assert (uni & qm_miss) == qm_miss
+}
+
+test "push_json_escaped encodes low control characters" {
+    let b = std.bytes.Bytes.new()
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte(97u8)
+    raw.push_byte(1u8)
+    raw.push_byte(34u8)
+    let s = raw.to_str()?
+    push_json_escaped(mut b, s)
+    let out = b.to_str()?
+    assert out == "a\\u0001\\\""
+}
+
+test "query_index handles mixed case whitespace normalization acronym frecency and literal syntax" {
+    let entries = Vec.new<Entry>()
+    let masks = Vec.new<u32>()
+    masks.push(compute_entry_mask("BetterTouchTool"))
+    entries.push(Entry { kind: 0u8, id: "app:/Applications/BetterTouchTool.app", name: "BetterTouchTool", target: "/Applications/BetterTouchTool.app", frecency_boost: 0, initials: extract_initials("BetterTouchTool") })
+    masks.push(compute_entry_mask("Window: Bottom Half"))
+    entries.push(Entry { kind: 1u8, id: "cmd:Window: Bottom Half", name: "Window: Bottom Half", target: "bottom half", frecency_boost: 0, initials: extract_initials("Window: Bottom Half") })
+    masks.push(compute_entry_mask("Chess"))
+    entries.push(Entry { kind: 0u8, id: "app:/Applications/Chess.app", name: "Chess", target: "/Applications/Chess.app", frecency_boost: 0, initials: extract_initials("Chess") })
+    masks.push(compute_entry_mask("Google Chrome"))
+    entries.push(Entry { kind: 0u8, id: "app:/Applications/Google Chrome.app", name: "Google Chrome", target: "/Applications/Google Chrome.app", frecency_boost: 400, initials: extract_initials("Google Chrome") })
+    let index = Index { masks: masks, entries: entries }
+
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let norm = std.bytes.Bytes.with_capacity(64)
+    let spans = Vec.with_capacity<Span>(4)
+    let top = Vec.with_capacity<Hit>(8)
+
+    query_index(index, "btt", 8, 3u8, mut m, mut norm, mut spans, mut top)
+    assert top.len() >= 1u64
+    assert index.entries[top[0].idx].name == "BetterTouchTool"
+
+    query_index(index, "Go   Chrome", 8, 3u8, mut m, mut norm, mut spans, mut top)
+    assert top.len() == 1u64
+    assert index.entries[top[0].idx].name == "Google Chrome"
+    let score_multi_space = top[0].score
+
+    query_index(index, "go\tchrome", 8, 3u8, mut m, mut norm, mut spans, mut top)
+    assert top.len() == 1u64
+    assert top[0].score == score_multi_space
+
+    query_index(index, "goo !z", 8, 3u8, mut m, mut norm, mut spans, mut top)
+    assert top.len() == 0u64
+
+    query_index(index, "btt", 0, 3u8, mut m, mut norm, mut spans, mut top)
+    assert top.len() == 0u64
+}

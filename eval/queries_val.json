@@ -1,0 +1,182 @@
+[
+  {
+    "id": "h01",
+    "query": "obsidian",
+    "expected": "Obsidian",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h02",
+    "query": "orbstack",
+    "expected": "OrbStack",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h03",
+    "query": "tableplus",
+    "expected": "TablePlus",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h04",
+    "query": "tailscale",
+    "expected": "Tailscale",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h05",
+    "query": "spotify",
+    "expected": "Spotify",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h06",
+    "query": "whatsapp",
+    "expected": "WhatsApp",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "h07",
+    "query": "ke",
+    "expected": "Karabiner-Elements",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h08",
+    "query": "qt",
+    "expected": "QuickTime Player",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h09",
+    "query": "du",
+    "expected": "Disk Utility",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h10",
+    "query": "lms",
+    "expected": "LM Studio",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h11",
+    "query": "ghd",
+    "expected": "GitHub Desktop",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h12",
+    "query": "as",
+    "expected": "Android Studio",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "h13",
+    "query": "center window",
+    "expected": "Center Window",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h14",
+    "query": "top left",
+    "expected": "Window: Top-Left Quarter",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h15",
+    "query": "bottom right",
+    "expected": "Window: Bottom-Right Quarter",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h16",
+    "query": "left third",
+    "expected": "Window: Left Third",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h17",
+    "query": "previous display",
+    "expected": "Window: Previous Display",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h18",
+    "query": "win bottom half",
+    "expected": "Window: Bottom Half",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "h19",
+    "query": "investor update",
+    "expected": "investor-update-dec2026.pdf",
+    "tag": "file_search"
+  },
+  {
+    "id": "h20",
+    "query": "sprint retro",
+    "expected": "sprint-retro-notes.md",
+    "tag": "file_search"
+  },
+  {
+    "id": "h21",
+    "query": "revenue forecast",
+    "expected": "revenue-forecast-2026.xlsx",
+    "tag": "file_search"
+  },
+  {
+    "id": "h22",
+    "query": "database migration",
+    "expected": "database-migration-plan.sql",
+    "tag": "file_search"
+  },
+  {
+    "id": "h23",
+    "query": "security review",
+    "expected": "security-review-summary.pdf",
+    "tag": "file_search"
+  },
+  {
+    "id": "h24",
+    "query": "api latency",
+    "expected": "api-latency-profile.csv",
+    "tag": "file_search"
+  },
+  {
+    "id": "h25",
+    "query": "no",
+    "expected": "Notes",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "h26",
+    "query": "sl",
+    "expected": "Slack",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "h27",
+    "query": "gh",
+    "expected": "Ghostty",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "h28",
+    "query": "jklm987",
+    "expected": null,
+    "tag": "negative_nomatch"
+  },
+  {
+    "id": "h29",
+    "query": "yyxxvv",
+    "expected": null,
+    "tag": "negative_nomatch"
+  },
+  {
+    "id": "h30",
+    "query": "qqppww",
+    "expected": null,
+    "tag": "negative_nomatch"
+  }
+]

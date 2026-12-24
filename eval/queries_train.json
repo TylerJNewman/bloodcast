@@ -1,0 +1,182 @@
+[
+  {
+    "id": "t01",
+    "query": "chrome",
+    "expected": "Google Chrome",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t02",
+    "query": "cursor",
+    "expected": "Cursor",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t03",
+    "query": "ghostty",
+    "expected": "Ghostty",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t04",
+    "query": "firefox",
+    "expected": "Firefox",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t05",
+    "query": "1password",
+    "expected": "1Password",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t06",
+    "query": "figma",
+    "expected": "Figma",
+    "tag": "app_exact_prefix"
+  },
+  {
+    "id": "t07",
+    "query": "gc",
+    "expected": "Google Chrome",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t08",
+    "query": "am",
+    "expected": "Activity Monitor",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t09",
+    "query": "ss",
+    "expected": "System Settings",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t10",
+    "query": "vsc",
+    "expected": "Visual Studio Code",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t11",
+    "query": "btt",
+    "expected": "BetterTouchTool",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t12",
+    "query": "csx",
+    "expected": "CleanShot X",
+    "tag": "app_initials_fuzzy"
+  },
+  {
+    "id": "t13",
+    "query": "left half",
+    "expected": "Window: Left Half",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t14",
+    "query": "right half",
+    "expected": "Window: Right Half",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t15",
+    "query": "maximize",
+    "expected": "Maximize Window",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t16",
+    "query": "next display",
+    "expected": "Window: Next Display",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t17",
+    "query": "close window",
+    "expected": "Close Window, Then Mission Control",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t18",
+    "query": "kill process",
+    "expected": "Kill Process",
+    "tag": "window_cmd"
+  },
+  {
+    "id": "t19",
+    "query": "quarterly budget",
+    "expected": "quarterly-budget-2026.xlsx",
+    "tag": "file_search"
+  },
+  {
+    "id": "t20",
+    "query": "architecture diagram",
+    "expected": "architecture-diagram-v3.svg",
+    "tag": "file_search"
+  },
+  {
+    "id": "t21",
+    "query": "deploy checklist",
+    "expected": "deploy-checklist.md",
+    "tag": "file_search"
+  },
+  {
+    "id": "t22",
+    "query": "onboarding guide",
+    "expected": "onboarding-guide-2026.pdf",
+    "tag": "file_search"
+  },
+  {
+    "id": "t23",
+    "query": "perf flamegraph",
+    "expected": "perf-flamegraph-release.html",
+    "tag": "file_search"
+  },
+  {
+    "id": "t24",
+    "query": "roadmap q4",
+    "expected": "roadmap-q4-priorities.md",
+    "tag": "file_search"
+  },
+  {
+    "id": "t25",
+    "query": "ch",
+    "expected": "Google Chrome",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "t26",
+    "query": "cl",
+    "expected": "Claude",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "t27",
+    "query": "te",
+    "expected": "Terminal",
+    "tag": "frecency_tiebreak"
+  },
+  {
+    "id": "t28",
+    "query": "xzqwkj",
+    "expected": null,
+    "tag": "negative_nomatch"
+  },
+  {
+    "id": "t29",
+    "query": "zzzz99",
+    "expected": null,
+    "tag": "negative_nomatch"
+  },
+  {
+    "id": "t30",
+    "query": "qvbnmp",
+    "expected": null,
+    "tag": "negative_nomatch"
+  }
+]

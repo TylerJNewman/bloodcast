@@ -1,0 +1,242 @@
+[
+  {
+    "id": "x01",
+    "query": "Alacritty",
+    "expected": "Alacritty",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x02",
+    "query": "Go Chrome",
+    "expected": "Google Chrome",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x03",
+    "query": "blender",
+    "expected": "Blender",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x04",
+    "query": "PyCharm",
+    "expected": "PyCharm",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x05",
+    "query": "Wireshark",
+    "expected": "Wireshark",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x06",
+    "query": "Pixelmator",
+    "expected": "Pixelmator Pro",
+    "tag": "app_mixed_case"
+  },
+  {
+    "id": "x07",
+    "query": "ams",
+    "expected": "Audio MIDI Setup",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x08",
+    "query": "dcm",
+    "expected": "Digital Color Meter",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x09",
+    "query": "csu",
+    "expected": "ColorSync Utility",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x10",
+    "query": "mc",
+    "expected": "MonitorControl",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x11",
+    "query": "st",
+    "expected": "Sublime Text",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x12",
+    "query": "rr",
+    "expected": "RustRover",
+    "tag": "app_initials"
+  },
+  {
+    "id": "x13",
+    "query": "top   half",
+    "expected": "Window: Top Half",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x14",
+    "query": "bottom\thalf",
+    "expected": "Window: Bottom Half",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x15",
+    "query": "right  third",
+    "expected": "Window: Right Third",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x16",
+    "query": "center two thirds",
+    "expected": "Window: Center Two-Thirds",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x17",
+    "query": "top right",
+    "expected": "Window: Top-Right Quarter",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x18",
+    "query": "bottom left",
+    "expected": "Window: Bottom-Left Quarter",
+    "tag": "window_whitespace"
+  },
+  {
+    "id": "x19",
+    "query": "benchmark arm64",
+    "expected": "benchmark-results-arm64.json",
+    "tag": "file_multiterm"
+  },
+  {
+    "id": "x20",
+    "query": "release  notes",
+    "expected": "release-notes-v2.4.md",
+    "tag": "file_multiterm"
+  },
+  {
+    "id": "x21",
+    "query": "design\ttokens",
+    "expected": "design-tokens-palette.json",
+    "tag": "file_multiterm"
+  },
+  {
+    "id": "x22",
+    "query": "ui craft audit",
+    "expected": "ui-craft-audit-report.md",
+    "tag": "file_multiterm"
+  },
+  {
+    "id": "x23",
+    "query": "caf\u00e9 menu",
+    "expected": "caf\u00e9-menu-notes.md",
+    "tag": "file_unicode"
+  },
+  {
+    "id": "x24",
+    "query": "m\u00fcnchen",
+    "expected": "m\u00fcnchen-itinerary-2026.pdf",
+    "tag": "file_unicode"
+  },
+  {
+    "id": "x25",
+    "query": "cu",
+    "expected": "Cursor",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x26",
+    "query": "fi",
+    "expected": "Figma",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x27",
+    "query": "ob",
+    "expected": "Obsidian",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x28",
+    "query": "or",
+    "expected": "OrbStack",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x29",
+    "query": "1p",
+    "expected": "1Password",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x30",
+    "query": "max",
+    "expected": "Maximize Window",
+    "tag": "short_frecency"
+  },
+  {
+    "id": "x31",
+    "query": "chromebookz",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x32",
+    "query": "dockercomposex",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x33",
+    "query": "spotlightx",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x34",
+    "query": "safarixyz",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x35",
+    "query": "leftthird9",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x36",
+    "query": "goo !z",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x37",
+    "query": "!z",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x38",
+    "query": "kubernetes-helm-v9",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x39",
+    "query": "photoshop-cc",
+    "expected": null,
+    "tag": "negative_realistic"
+  },
+  {
+    "id": "x40",
+    "query": "m\u00fcnchen-xyz",
+    "expected": null,
+    "tag": "negative_realistic"
+  }
+]

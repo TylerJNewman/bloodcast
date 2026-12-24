@@ -1,0 +1,1260 @@
+namespace bloodcast
+
+pub enum FrecencyError {
+    Io { message: str },
+    Invalid { message: str },
+}
+
+pub struct Entry {
+    kind: u8,
+    id: str,
+    name: str,
+    target: str,
+    frecency_boost: i64,
+    initials: Vec<u8>,
+}
+
+pub struct Index {
+    masks: Vec<u32>,
+    entries: Vec<Entry>,
+}
+
+@derive(Copy)
+pub struct FrecencyStat {
+    count: u64,
+    last_ts: u64,
+}
+
+@derive(Copy)
+pub struct Hit {
+    score: i64,
+    idx: u64,
+    name_len: u64,
+}
+
+@derive(Copy)
+pub struct Span {
+    start: u64,
+    end: u64,
+}
+
+priv struct JsonStr {
+    value: str,
+    next: u64,
+}
+
+pub struct JsonQuery {
+    id: str,
+    query: str,
+}
+
+priv fn has_control_byte(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c < 32u8 || c == 127u8 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn validate_frecency_id(id: str) fails { FrecencyError } {
+    if id.is_empty() {
+        fail FrecencyError.Invalid { message: "Frecency id cannot be empty" }
+    }
+    if has_control_byte(id) {
+        fail FrecencyError.Invalid { message: "Frecency id contains control characters" }
+    }
+}
+
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_upper_ascii(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+priv fn is_lower_ascii(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+priv fn is_alnum_ascii(b: u8) -> bool {
+    is_upper_ascii(b) || is_lower_ascii(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn str_lt(a: str, b: str) -> bool {
+    let al = a.len()
+    let bl = b.len()
+    let lim = if al < bl { al } else { bl }
+    let i: u64 = 0
+    while i < lim {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab != bb {
+            return ab < bb
+        }
+        i += 1
+    }
+    al < bl
+}
+
+priv fn char_bit(b: u8) -> u32 {
+    let lo = to_lower_ascii(b)
+    if lo >= 97u8 && lo <= 122u8 {
+        1u32 << (lo - 97u8).to_u32()
+    } else if lo >= 48u8 && lo <= 57u8 {
+        1u32 << (26u32 + ((lo - 48u8).to_u32() % 6u32))
+    } else {
+        0u32
+    }
+}
+
+pub fn compute_mask(bytes: [u8]) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0
+    let n = bytes.len
+    while i < n {
+        let b = bytes[i]
+        if b >= 128u8 {
+            return 0u32
+        }
+        mask = mask | char_bit(b)
+        i += 1
+    }
+    mask
+}
+
+pub fn compute_entry_mask(name: str) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0
+    let n = name.len()
+    while i < n {
+        let b = name.byte(i)
+        if b >= 128u8 {
+            return 0xFFFFFFFFu32
+        }
+        mask = mask | char_bit(b)
+        i += 1
+    }
+    mask
+}
+
+pub fn extract_initials(name: str) -> Vec<u8> {
+    let n = name.len()
+    let k: u64 = 0
+    while k < n {
+        if name.byte(k) >= 128u8 {
+            return Vec.new<u8>()
+        }
+        k += 1
+    }
+    let out = Vec.with_capacity<u8>(8)
+    let i: u64 = 0
+    while i < n {
+        while i < n && !is_alnum_ascii(name.byte(i)) {
+            i += 1
+        }
+        let ws = i
+        let all_upper = true
+        while i < n && is_alnum_ascii(name.byte(i)) {
+            if !is_upper_ascii(name.byte(i)) {
+                all_upper = false
+            }
+            i += 1
+        }
+        let wlen = i - ws
+        if wlen == 0u64 {
+            continue
+        }
+        if all_upper && wlen >= 2u64 && wlen <= 3u64 {
+            let j = ws
+            while j < i {
+                out.push(to_lower_ascii(name.byte(j)))
+                j += 1
+            }
+        } else {
+            out.push(to_lower_ascii(name.byte(ws)))
+            let prev_lower = is_lower_ascii(name.byte(ws))
+            let j = ws + 1u64
+            while j < i {
+                let b = name.byte(j)
+                if is_upper_ascii(b) && prev_lower {
+                    out.push(to_lower_ascii(b))
+                }
+                prev_lower = is_lower_ascii(b)
+                j += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn initials_prefix_match(q: [u8], initials: Vec<u8>) -> bool {
+    let qn = q.len
+    if qn < 2u64 || qn > initials.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < qn {
+        if to_lower_ascii(q[i]) != initials[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn starts_with_ci(hay: str, prefix: [u8]) -> bool {
+    let pn = prefix.len
+    if pn == 0u64 || pn > hay.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < pn {
+        if to_lower_ascii(hay.byte(i)) != to_lower_ascii(prefix[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn frecency_boost(count: u64, last_ts: u64, now_ts: u64) -> i64 {
+    if count == 0u64 {
+        return 0
+    }
+    let capped_count = if count > 1000000u64 { 1000000u64 } else { count }
+    let freq = (std.f64.ln((capped_count + 1u64).to_f64()) * 60.0).to_i64()
+    let elapsed = if now_ts > last_ts { now_ts - last_ts } else { 0u64 }
+    let age_days = elapsed / 86400u64
+    let rec: i64 = if age_days == 0u64 {
+        120
+    } else if age_days <= 2u64 {
+        80
+    } else if age_days <= 6u64 {
+        50
+    } else if age_days <= 29u64 {
+        20
+    } else {
+        0
+    }
+    let total = freq + rec
+    if total > 400 { 400 } else { total }
+}
+
+pub fn load_frecency_table(path: str, allow_missing: bool) -> Map<str, FrecencyStat> needs { std.sys.Fs } fails { FrecencyError } {
+    let map = Map.new<str, FrecencyStat>()
+    if path.is_empty() {
+        return map
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if allow_missing && (kind is std.sys.IoKind.NotFound) {
+                return map
+            }
+            fail FrecencyError.Io { message: "Failed to read frecency file: ${path}" }
+        }
+        std.Malformed { .. } => {
+            fail FrecencyError.Invalid { message: "Malformed UTF-8 in frecency file: ${path}" }
+        }
+    }
+    let lines = raw.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let clean = lines[i]
+        if !clean.is_empty() {
+            let parts = clean.split("\t")
+            if parts.len() != 3u64 {
+                fail FrecencyError.Invalid { message: "Malformed frecency row in ${path}" }
+            }
+            validate_frecency_id(parts[0])?
+            if map.lookup(parts[0]) is .Some(_) {
+                fail FrecencyError.Invalid { message: "Duplicate frecency id in ${path}" }
+            }
+            let cnt = try {
+                std.num.parse_u64(parts[1])?
+            } catch {
+                std.Malformed { .. } => fail FrecencyError.Invalid { message: "Invalid frecency count in ${path}" },
+                std.Overflow { .. } => fail FrecencyError.Invalid { message: "Overflow frecency count in ${path}" },
+            }
+            let ts = try {
+                std.num.parse_u64(parts[2])?
+            } catch {
+                std.Malformed { .. } => fail FrecencyError.Invalid { message: "Invalid frecency timestamp in ${path}" },
+                std.Overflow { .. } => fail FrecencyError.Invalid { message: "Overflow frecency timestamp in ${path}" },
+            }
+            if cnt == 0u64 {
+                fail FrecencyError.Invalid { message: "Zero count in frecency file ${path}" }
+            }
+            map.insert(parts[0].clone(), FrecencyStat { count: cnt, last_ts: ts })
+        }
+        i += 1
+    }
+    map
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent(path)).ok() is .Some(parent) {
+        if !parent.is_empty() && parent != "." {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    }
+}
+
+priv fn write_unique_temp(path: str, data: [u8], nonce: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let attempt: u64 = 0
+    while attempt < 64u64 {
+        let tmp_path = "${path}.tmp.${nonce}.${attempt}"
+        let opened = try std.sys.Fs.open(tmp_path, std.sys.OpenHow.CreateNew)
+        match opened {
+            .Ok(fd) => {
+                let wr = try {
+                    std.sys.Fs.write_all(fd, data)?
+                    std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+                }
+                let cr = try std.sys.Fs.close(move fd)
+                if wr is .Err(e) {
+                    let rm = try std.sys.Fs.remove(tmp_path)
+                    if rm is .Err(_) {
+                        fail e
+                    }
+                    fail e
+                }
+                if cr is .Err(e) {
+                    let rm = try std.sys.Fs.remove(tmp_path)
+                    if rm is .Err(_) {
+                        fail e
+                    }
+                    fail e
+                }
+                return tmp_path
+            }
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.Exists {
+                    attempt += 1
+                    continue
+                }
+                fail e
+            }
+        }
+    }
+    fail std.sys.io(std.sys.IoKind.Exists, "Unable to allocate unique temp file for ${path}")
+}
+
+priv fn serialize_frecency_table(table: Map<str, FrecencyStat>) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(1024)
+    let keys = table.keys_view()
+    let i: u64 = 0
+    while i < keys.len {
+        let k = keys[i]
+        if table.lookup(k) is .Some(st) {
+            buf.push_str(k)
+            buf.push_str("\t")
+            buf.push_u64(st.count)
+            buf.push_str("\t")
+            buf.push_u64(st.last_ts)
+            buf.push_str("\n")
+        }
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn record_frecency_unlocked(path: str, id: str, now_ts: u64, nonce: u64) needs { std.sys.Fs } fails { FrecencyError } {
+    let table = load_frecency_table(path, true)?
+    let prev = table.lookup(id) ?? FrecencyStat { count: 0u64, last_ts: 0u64 }
+    let next_count = if prev.count < 1000000u64 { prev.count + 1u64 } else { prev.count }
+    let next_ts = if prev.last_ts > now_ts { prev.last_ts } else { now_ts }
+    table.insert(id.clone(), FrecencyStat { count: next_count, last_ts: next_ts })
+    let bytes = serialize_frecency_table(table)
+    let tmp_path = try {
+        write_unique_temp(path, bytes.view_of(), nonce)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to write temp frecency file for ${path}" },
+    }
+    let rr = try std.sys.Fs.rename(tmp_path, path)
+    if rr is .Err(_) {
+        let rm = try std.sys.Fs.remove(tmp_path)
+        if rm is .Err(_) {
+            fail FrecencyError.Io { message: "Failed to replace frecency file and remove temp file: ${path}" }
+        }
+        fail FrecencyError.Io { message: "Failed to replace frecency file: ${path}" }
+    }
+}
+
+pub fn record_frecency(path: str, id: str, now_ts: u64) needs { std.sys.Fs, std.sys.Clock } fails { FrecencyError } {
+    validate_frecency_id(id)?
+    let _ = try {
+        ensure_parent_dir(path)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to create frecency directory for ${path}" },
+    }
+    let lock_path = "${path}.lock"
+    let lock_fd = try {
+        std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreateNoFollow)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to open lock file: ${lock_path}" },
+    }
+    let locked = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.Exclusive)
+    if locked is .Err(_) {
+        let cl = try std.sys.Fs.close(move lock_fd)
+        if cl is .Err(_) {
+            fail FrecencyError.Io { message: "Failed to acquire lock and close descriptor: ${lock_path}" }
+        }
+        fail FrecencyError.Io { message: "Failed to acquire lock: ${lock_path}" }
+    }
+    let nonce = std.sys.Clock.now()
+    let op = try record_frecency_unlocked(path, id, now_ts, nonce)
+    let ul = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.Unlock)
+    let cl = try std.sys.Fs.close(move lock_fd)
+    if op is .Err(e) {
+        fail e
+    }
+    if ul is .Err(_) || cl is .Err(_) {
+        fail FrecencyError.Io { message: "Failed to release lock: ${lock_path}" }
+    }
+}
+
+priv fn frecency_boost_map(table: Map<str, FrecencyStat>, now_ts: u64) -> Map<str, i64> {
+    let out = Map.new<str, i64>()
+    let keys = table.keys_view()
+    let i: u64 = 0
+    while i < keys.len {
+        let k = keys[i]
+        if table.lookup(k) is .Some(st) {
+            out.insert(k.clone(), frecency_boost(st.count, st.last_ts, now_ts))
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn make_entry_id(kind_s: str, name: str, target: str) -> str {
+    if kind_s == "cmd" || target.is_empty() {
+        "${kind_s}:${name}"
+    } else {
+        "${kind_s}:${target}"
+    }
+}
+
+priv fn push_entry(mut masks: Vec<u32>, mut entries: Vec<Entry>, kind: u8, kind_s: str, name: str, target: str, boosts: Map<str, i64>) {
+    let id = make_entry_id(kind_s, name, target)
+    let boost = boosts.lookup(id) ?? 0
+    masks.push(compute_entry_mask(name))
+    entries.push(Entry {
+        kind: kind,
+        id: id,
+        name: name.clone(),
+        target: target.clone(),
+        frecency_boost: boost,
+        initials: extract_initials(name),
+    })
+}
+
+priv fn load_corpus(path: str, boosts: Map<str, i64>) -> Index needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries = Vec.with_capacity<Entry>(2200)
+    let masks = Vec.with_capacity<u32>(2200)
+    let raw = std.sys.Fs.read_text(path)?
+    let lines = raw.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let clean = lines[i]
+        if !clean.is_empty() {
+            let parts = clean.split("\t")
+            if parts.len() != 3u64 {
+                fail std.Malformed { at: i }
+            }
+            let kind_s = parts[0]
+            let name = parts[1]
+            let target = parts[2]
+            if name.is_empty() || has_control_byte(name) || has_control_byte(target) {
+                fail std.Malformed { at: i }
+            }
+            let kind: u8 = if kind_s == "app" {
+                0u8
+            } else if kind_s == "cmd" {
+                1u8
+            } else if kind_s == "file" {
+                2u8
+            } else {
+                fail std.Malformed { at: i }
+            }
+            push_entry(mut masks, mut entries, kind, kind_s, name, target, boosts)
+        }
+        i += 1
+    }
+    Index { masks: masks, entries: entries }
+}
+
+priv fn scan_app_dir(dir: str, mut seen: Set<str>, mut masks: Vec<u32>, mut entries: Vec<Entry>, boosts: Map<str, i64>) needs { std.sys.Fs } {
+    let list = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let i: u64 = 0
+    while i < list.len() {
+        let item = list[i]
+        if item.name.ends_with(".app") && !item.name.starts_with(".") {
+            let full = std.path.join(dir, item.name)
+            if !has_control_byte(full) && !seen.contains(full) {
+                let _ = seen.insert(full.clone())
+                let stem = item.name[0u64..item.name.len() - 4u64].clone()
+                push_entry(mut masks, mut entries, 0u8, "app", stem, full, boosts)
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn load_live_index(home: str, boosts: Map<str, i64>) -> Index needs { std.sys.Fs } {
+    let entries = Vec.with_capacity<Entry>(256)
+    let masks = Vec.with_capacity<u32>(256)
+    let seen = Set.new<str>()
+    scan_app_dir("/Applications", mut seen, mut masks, mut entries, boosts)
+    scan_app_dir("/System/Applications", mut seen, mut masks, mut entries, boosts)
+    scan_app_dir("/System/Applications/Utilities", mut seen, mut masks, mut entries, boosts)
+    scan_app_dir("/Applications/Utilities", mut seen, mut masks, mut entries, boosts)
+    if !home.is_empty() {
+        scan_app_dir(std.path.join(home, "Applications"), mut seen, mut masks, mut entries, boosts)
+    }
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Left Half", "left half", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Right Half", "right half", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top Half", "top half", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom Half", "bottom half", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top-Left Quarter", "top left", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top-Right Quarter", "top right", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom-Left Quarter", "bottom left", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom-Right Quarter", "bottom right", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Left Third", "left third", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Center Third", "center third", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Right Third", "right third", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Center Two-Thirds", "center two thirds", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Maximize Window", "maximize", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Center Window", "center", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Next Display", "move to display", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Previous Display", "move to previous display", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Close Window, Then Mission Control", "close window mission control", boosts)
+    push_entry(mut masks, mut entries, 1u8, "cmd", "Kill Process", "kill process cpu", boosts)
+    Index { masks: masks, entries: entries }
+}
+
+priv fn hit_better(entries: Vec<Entry>, a: Hit, b: Hit) -> bool {
+    if a.score != b.score {
+        return a.score > b.score
+    }
+    if a.name_len != b.name_len {
+        return a.name_len < b.name_len
+    }
+    let ea = entries[a.idx]
+    let eb = entries[b.idx]
+    if ea.name != eb.name {
+        return str_lt(ea.name, eb.name)
+    }
+    if ea.target != eb.target {
+        return str_lt(ea.target, eb.target)
+    }
+    str_lt(ea.id, eb.id)
+}
+
+priv fn insert_top_k(entries: Vec<Entry>, mut top: Vec<Hit>, hit: Hit, limit: u64) {
+    if limit == 0u64 {
+        return
+    }
+    let n = top.len()
+    if n == limit && !hit_better(entries, hit, top[n - 1u64]) {
+        return
+    }
+    if n < limit {
+        top.push(hit)
+    } else {
+        top[limit - 1u64] = hit
+    }
+    let pos = top.len() - 1u64
+    while pos > 0u64 {
+        let prev = top[pos - 1u64]
+        let cur = top[pos]
+        if hit_better(entries, cur, prev) {
+            top[pos - 1u64] = cur
+            top[pos] = prev
+            pos -= 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn normalize_query(q: [u8], mut norm: std.bytes.Bytes, mut spans: Vec<Span>) {
+    norm.clear()
+    spans.clear()
+    let n = q.len
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(q[i]) {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        if !norm.is_empty() {
+            norm.push_byte(32u8)
+        }
+        let s = norm.len()
+        while i < n && !is_ascii_ws(q[i]) {
+            norm.push_byte(to_lower_ascii(q[i]))
+            i += 1
+        }
+        spans.push(Span { start: s, end: norm.len() })
+    }
+}
+
+priv fn score_terms(mut m: fuzzy.Matcher, qb: [u8], spans: Vec<Span>, hay: str) -> Option<i64> {
+    let total: i64 = 0
+    let ti: u64 = 0
+    let n = spans.len()
+    while ti < n {
+        let sp = spans[ti]
+        if m.score_only_folded(qb[sp.start..sp.end], hay, .Fold) is .Some(sc) {
+            total += sc
+        } else {
+            return .None
+        }
+        ti += 1
+    }
+    .Some(total)
+}
+
+pub fn query_index(
+    index: Index,
+    q: str,
+    limit: u64,
+    mode: u8,
+    mut m: fuzzy.Matcher,
+    mut norm: std.bytes.Bytes,
+    mut spans: Vec<Span>,
+    mut out: Vec<Hit>,
+) {
+    out.clear()
+    if limit == 0u64 {
+        return
+    }
+    normalize_query(q, mut norm, mut spans)
+    if spans.is_empty() {
+        return
+    }
+    let qb = norm.view_of()
+    let single_term = spans.len() == 1u64
+    let use_bitmask = mode >= 3u8
+    let use_structural = mode >= 1u8
+    let q_mask = if use_bitmask { compute_mask(qb) } else { 0u32 }
+    let masks = index.masks.view_of()
+    let i: u64 = 0
+    let n = index.entries.len()
+    while i < n {
+        if use_bitmask && (masks[i] & q_mask) != q_mask {
+            i += 1
+            continue
+        }
+        let e = index.entries[i]
+        if score_terms(mut m, qb, spans, e.name) is .Some(sc) {
+            let bias: i64 = if use_structural {
+                if e.kind == 0u8 || e.kind == 1u8 { 100 } else { 0 }
+            } else {
+                if e.kind == 0u8 { 100 } else if e.kind == 1u8 { 110 } else { 0 }
+            }
+            let struct_bonus: i64 = 0
+            if use_structural {
+                if starts_with_ci(e.name, qb) {
+                    struct_bonus += 260
+                    if e.name.len() == qb.len {
+                        struct_bonus += 180
+                    }
+                } else if single_term && initials_prefix_match(qb, e.initials) {
+                    struct_bonus += 320
+                    if qb.len == e.initials.len() {
+                        struct_bonus += 120
+                    }
+                }
+            }
+            let total = sc + bias + struct_bonus + e.frecency_boost
+            insert_top_k(index.entries, mut out, Hit { score: total, idx: i, name_len: e.name.len() }, limit)
+        }
+        i += 1
+    }
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn parse_hex_nibble(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u32())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u32())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+priv fn parse_hex4(s: str, start: u64) -> u32 fails { std.Malformed } {
+    if start + 4u64 > s.len() {
+        fail std.Malformed { at: start }
+    }
+    let val: u32 = 0u32
+    let k: u64 = 0
+    while k < 4u64 {
+        if parse_hex_nibble(s.byte(start + k)) is .Some(d) {
+            val = (val << 4u32) | d
+        } else {
+            fail std.Malformed { at: start + k }
+        }
+        k += 1
+    }
+    val
+}
+
+priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn parse_json_str(s: str, start: u64) -> JsonStr fails { std.Malformed } {
+    let n = s.len()
+    if start >= n || s.byte(start) != 34u8 {
+        fail std.Malformed { at: start }
+    }
+    let out = std.bytes.Bytes.new()
+    let i = start + 1u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 {
+            let val = out.to_str()?
+            return JsonStr { value: val, next: i + 1u64 }
+        }
+        if b < 32u8 {
+            fail std.Malformed { at: i }
+        }
+        if b == 92u8 {
+            i += 1
+            if i >= n {
+                fail std.Malformed { at: i }
+            }
+            let esc = s.byte(i)
+            if esc == 34u8 {
+                out.push_byte(34u8)
+                i += 1
+            } else if esc == 92u8 {
+                out.push_byte(92u8)
+                i += 1
+            } else if esc == 47u8 {
+                out.push_byte(47u8)
+                i += 1
+            } else if esc == 98u8 {
+                out.push_byte(8u8)
+                i += 1
+            } else if esc == 102u8 {
+                out.push_byte(12u8)
+                i += 1
+            } else if esc == 110u8 {
+                out.push_byte(10u8)
+                i += 1
+            } else if esc == 114u8 {
+                out.push_byte(13u8)
+                i += 1
+            } else if esc == 116u8 {
+                out.push_byte(9u8)
+                i += 1
+            } else if esc == 117u8 {
+                let code = parse_hex4(s, i + 1u64)?
+                if code >= 0xD800u32 && code <= 0xDBFFu32 {
+                    if i + 6u64 >= n || s.byte(i + 5u64) != 92u8 || s.byte(i + 6u64) != 117u8 {
+                        fail std.Malformed { at: i }
+                    }
+                    let low = parse_hex4(s, i + 7u64)?
+                    if low < 0xDC00u32 || low > 0xDFFFu32 {
+                        fail std.Malformed { at: i + 7u64 }
+                    }
+                    let cp = 0x10000u32 + (((code - 0xD800u32) << 10u32) | (low - 0xDC00u32))
+                    push_utf8_cp(mut out, cp)
+                    i += 11
+                } else if code >= 0xDC00u32 && code <= 0xDFFFu32 {
+                    fail std.Malformed { at: i }
+                } else {
+                    push_utf8_cp(mut out, code)
+                    i += 5
+                }
+            } else {
+                fail std.Malformed { at: i }
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    fail std.Malformed { at: n }
+}
+
+priv fn skip_json_ws(s: str, start: u64) -> u64 {
+    let i = start
+    let n = s.len()
+    while i < n && is_ascii_ws(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+pub fn parse_jsonl_query(line: str) -> JsonQuery fails { std.Malformed } {
+    let n = line.len()
+    let i = skip_json_ws(line, 0u64)
+    if i >= n || line.byte(i) != 123u8 {
+        fail std.Malformed { at: i }
+    }
+    i = skip_json_ws(line, i + 1u64)
+    let has_id = false
+    let id_val = ""
+    let has_query = false
+    let query_val = ""
+    if i < n && line.byte(i) == 125u8 {
+        fail std.Malformed { at: i }
+    }
+    while true {
+        let ks = parse_json_str(line, i)?
+        i = skip_json_ws(line, ks.next)
+        if i >= n || line.byte(i) != 58u8 {
+            fail std.Malformed { at: i }
+        }
+        i = skip_json_ws(line, i + 1u64)
+        let vs = parse_json_str(line, i)?
+        if ks.value == "id" {
+            if has_id { fail std.Malformed { at: i } }
+            has_id = true
+            id_val = vs.value
+        } else if ks.value == "query" {
+            if has_query { fail std.Malformed { at: i } }
+            has_query = true
+            query_val = vs.value
+        } else {
+            fail std.Malformed { at: i }
+        }
+        i = skip_json_ws(line, vs.next)
+        if i >= n {
+            fail std.Malformed { at: i }
+        }
+        if line.byte(i) == 44u8 {
+            i = skip_json_ws(line, i + 1u64)
+            if i >= n || line.byte(i) != 34u8 {
+                fail std.Malformed { at: i }
+            }
+        } else if line.byte(i) == 125u8 {
+            i = skip_json_ws(line, i + 1u64)
+            break
+        } else {
+            fail std.Malformed { at: i }
+        }
+    }
+    if i != n || !has_id || !has_query {
+        fail std.Malformed { at: i }
+    }
+    JsonQuery { id: id_val, query: query_val }
+}
+
+pub fn push_json_escaped(mut b: std.bytes.Bytes, s: str) {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c == 34u8 {
+            b.push_str("\\\"")
+        } else if c == 92u8 {
+            b.push_str("\\\\")
+        } else if c == 8u8 {
+            b.push_str("\\b")
+        } else if c == 12u8 {
+            b.push_str("\\f")
+        } else if c == 10u8 {
+            b.push_str("\\n")
+        } else if c == 13u8 {
+            b.push_str("\\r")
+        } else if c == 9u8 {
+            b.push_str("\\t")
+        } else if c < 32u8 {
+            b.push_str("\\u00")
+            b.push_byte(hex_digit((c >> 4u8) & 15u8))
+            b.push_byte(hex_digit(c & 15u8))
+        } else {
+            b.push_byte(c)
+        }
+        i += 1
+    }
+}
+
+priv fn push_tsv_sanitized(mut b: std.bytes.Bytes, s: str) {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c < 32u8 || c == 127u8 {
+            b.push_byte(32u8)
+        } else {
+            b.push_byte(c)
+        }
+        i += 1
+    }
+}
+
+priv fn wall_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1000000000).to_u64() } else { 0u64 }
+}
+
+priv fn default_frecency_path(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".local/state/bloodcast/frecency.tsv")
+}
+
+priv fn usage_text() -> str {
+    "Usage:\n  bloodcast (--live | --corpus PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
+}
+
+priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.sys.Stdio } fails { std.Malformed } {
+    if idx + 1u64 >= args.len() {
+        std.sys.Stdio.eprintln("Missing value for ${flag}")
+        fail std.Malformed { at: 0u64 }
+    }
+    let val = args[idx + 1u64]
+    if val.starts_with("--") {
+        std.sys.Stdio.eprintln("Missing value for ${flag} (got flag ${val})")
+        fail std.Malformed { at: 0u64 }
+    }
+    val.clone()
+}
+
+pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let has_corpus = false
+    let corpus_path = ""
+    let has_frec = false
+    let frec_path = ""
+    let has_queries = false
+    let queries_path = ""
+    let has_query = false
+    let single_query = ""
+    let has_record = false
+    let record_id = ""
+    let live_mode = false
+    let has_mode = false
+    let mode: u8 = 3u8
+    let has_iters = false
+    let iters: u64 = 50
+    let has_now = false
+    let now_override: Option<u64> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--help" || flag == "-h" {
+            let _ = try { std.sys.Stdio.write_out(usage_text())? } catch { std.sys.IoError { .. } => return 1u8 }
+            return 0u8
+        } else if flag == "--live" {
+            if live_mode { std.sys.Stdio.eprintln("Duplicate --live"); return 2u8 }
+            live_mode = true
+            i += 1
+        } else if flag == "--corpus" {
+            if has_corpus { std.sys.Stdio.eprintln("Duplicate --corpus"); return 2u8 }
+            corpus_path = try { next_flag_value(args, i, "--corpus")? } catch { std.Malformed { .. } => return 2u8 }
+            has_corpus = true
+            i += 2
+        } else if flag == "--frecency" {
+            if has_frec { std.sys.Stdio.eprintln("Duplicate --frecency"); return 2u8 }
+            frec_path = try { next_flag_value(args, i, "--frecency")? } catch { std.Malformed { .. } => return 2u8 }
+            has_frec = true
+            i += 2
+        } else if flag == "--queries" {
+            if has_queries { std.sys.Stdio.eprintln("Duplicate --queries"); return 2u8 }
+            queries_path = try { next_flag_value(args, i, "--queries")? } catch { std.Malformed { .. } => return 2u8 }
+            has_queries = true
+            i += 2
+        } else if flag == "--query" {
+            if has_query { std.sys.Stdio.eprintln("Duplicate --query"); return 2u8 }
+            single_query = try { next_flag_value(args, i, "--query")? } catch { std.Malformed { .. } => return 2u8 }
+            has_query = true
+            i += 2
+        } else if flag.starts_with("--query=") {
+            if has_query { std.sys.Stdio.eprintln("Duplicate --query"); return 2u8 }
+            single_query = flag[8u64..flag.len()].clone()
+            has_query = true
+            i += 1
+        } else if flag == "--record" {
+            if has_record { std.sys.Stdio.eprintln("Duplicate --record"); return 2u8 }
+            record_id = try { next_flag_value(args, i, "--record")? } catch { std.Malformed { .. } => return 2u8 }
+            has_record = true
+            i += 2
+        } else if flag == "--mode" {
+            if has_mode { std.sys.Stdio.eprintln("Duplicate --mode"); return 2u8 }
+            let mv = try { next_flag_value(args, i, "--mode")? } catch { std.Malformed { .. } => return 2u8 }
+            if mv == "v0" {
+                mode = 0u8
+            } else if mv == "v1" {
+                mode = 1u8
+            } else if mv == "v3" {
+                mode = 3u8
+            } else {
+                std.sys.Stdio.eprintln("Unknown mode: ${mv}")
+                return 2u8
+            }
+            has_mode = true
+            i += 2
+        } else if flag == "--iters" {
+            if has_iters { std.sys.Stdio.eprintln("Duplicate --iters"); return 2u8 }
+            let iv = try { next_flag_value(args, i, "--iters")? } catch { std.Malformed { .. } => return 2u8 }
+            iters = try {
+                std.num.parse_u64(iv)?
+            } catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("Invalid --iters value")
+                    return 2u8
+                }
+                std.Overflow { .. } => {
+                    std.sys.Stdio.eprintln("Invalid --iters value")
+                    return 2u8
+                }
+            }
+            if iters == 0u64 {
+                std.sys.Stdio.eprintln("--iters must be positive")
+                return 2u8
+            }
+            has_iters = true
+            i += 2
+        } else if flag == "--now" {
+            if has_now { std.sys.Stdio.eprintln("Duplicate --now"); return 2u8 }
+            let nv = try { next_flag_value(args, i, "--now")? } catch { std.Malformed { .. } => return 2u8 }
+            let parsed = try {
+                std.num.parse_u64(nv)?
+            } catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("Invalid --now value")
+                    return 2u8
+                }
+                std.Overflow { .. } => {
+                    std.sys.Stdio.eprintln("Invalid --now value")
+                    return 2u8
+                }
+            }
+            now_override = .Some(parsed)
+            has_now = true
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("Unknown argument: ${flag}")
+            return 2u8
+        }
+    }
+
+    let now_ts = now_override ?? wall_secs()
+    if has_record {
+        if live_mode || has_corpus || has_query || has_queries || has_mode || has_iters {
+            std.sys.Stdio.eprintln("--record cannot be combined with search flags")
+            return 2u8
+        }
+        let target_frec = if has_frec { frec_path.clone() } else { default_frecency_path(home) }
+        if target_frec.is_empty() {
+            std.sys.Stdio.eprintln("No frecency path available")
+            return 2u8
+        }
+        let _ = try {
+            record_frecency(target_frec, record_id, now_ts)?
+        } catch {
+            FrecencyError.Io { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1u8
+            }
+            FrecencyError.Invalid { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 2u8
+            }
+        }
+        return 0u8
+    }
+
+    if live_mode && has_corpus {
+        std.sys.Stdio.eprintln("--live and --corpus are mutually exclusive")
+        return 2u8
+    }
+    if !live_mode && !has_corpus {
+        std.sys.Stdio.eprintln(usage_text())
+        return 2u8
+    }
+    if has_query && has_queries {
+        std.sys.Stdio.eprintln("--query and --queries are mutually exclusive")
+        return 2u8
+    }
+    if !has_query && !has_queries {
+        std.sys.Stdio.eprintln("Provide --query Q or --queries PATH")
+        return 2u8
+    }
+    if has_query && has_iters {
+        std.sys.Stdio.eprintln("--iters can only be used with --queries")
+        return 2u8
+    }
+    if has_frec && frec_path.is_empty() {
+        std.sys.Stdio.eprintln("Empty --frecency path")
+        return 2u8
+    }
+
+    let effective_frec = if has_frec { frec_path.clone() } else if live_mode { default_frecency_path(home) } else { "" }
+    let allow_missing_frec = !has_frec
+    let table = try {
+        load_frecency_table(effective_frec, allow_missing_frec)?
+    } catch {
+        FrecencyError.Io { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2u8
+        }
+        FrecencyError.Invalid { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2u8
+        }
+    }
+    let boosts = frecency_boost_map(table, now_ts)
+    let index = if live_mode {
+        load_live_index(home, boosts)
+    } else {
+        try {
+            load_corpus(corpus_path, boosts)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read corpus: ${corpus_path}")
+                return 2u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("Invalid UTF-8 or malformed row in corpus: ${corpus_path}")
+                return 2u8
+            }
+        }
+    }
+
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let norm = std.bytes.Bytes.with_capacity(64)
+    let spans = Vec.with_capacity<Span>(8)
+    let top = Vec.with_capacity<Hit>(16)
+
+    if has_query {
+        query_index(index, single_query, 8, mode, mut m, mut norm, mut spans, mut top)
+        let out = std.bytes.Bytes.new()
+        let j: u64 = 0
+        while j < top.len() {
+            let h = top[j]
+            let e = index.entries[h.idx]
+            out.push_i64(h.score)
+            out.push_str("\t")
+            push_tsv_sanitized(mut out, e.name)
+            out.push_str("\t")
+            push_tsv_sanitized(mut out, e.target)
+            out.push_str("\t")
+            push_tsv_sanitized(mut out, e.id)
+            out.push_str("\n")
+            j += 1
+        }
+        let _ = try { std.sys.Stdio.write_out(out.view_of())? } catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+
+    let qraw = try {
+        std.sys.Fs.read_text(queries_path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Failed to read queries: ${queries_path}")
+            return 2u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("Invalid UTF-8 in queries: ${queries_path}")
+            return 2u8
+        }
+    }
+    let qlines = qraw.lines()
+    let out = std.bytes.Bytes.with_capacity(8192)
+    let qi: u64 = 0
+    while qi < qlines.len() {
+        let clean = qlines[qi]
+        if !clean.is_empty() {
+            let parsed = try {
+                parse_jsonl_query(clean)?
+            } catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("Invalid JSONL query line")
+                    return 2u8
+                }
+            }
+            let qid = parsed.id
+            let q = parsed.query
+            query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
+            query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
+            let t0 = std.sys.Clock.now()
+            let k: u64 = 0
+            while k < iters {
+                query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
+                k += 1
+            }
+            let t1 = std.sys.Clock.now()
+            let elapsed_ns = (t1 - t0) / iters
+            out.push_str("{\"id\":\"")
+            push_json_escaped(mut out, qid)
+            out.push_str("\",\"query\":\"")
+            push_json_escaped(mut out, q)
+            out.push_str("\",\"ns\":")
+            out.push_u64(elapsed_ns)
+            out.push_str(",\"top\":[")
+            let j: u64 = 0
+            while j < top.len() {
+                if j > 0u64 { out.push_str(",") }
+                let h = top[j]
+                let e = index.entries[h.idx]
+                out.push_str("{\"id\":\"")
+                push_json_escaped(mut out, e.id)
+                out.push_str("\",\"name\":\"")
+                push_json_escaped(mut out, e.name)
+                out.push_str("\",\"score\":")
+                out.push_i64(h.score)
+                out.push_str("}")
+                j += 1
+            }
+            out.push_str("]}\n")
+        }
+        qi += 1
+    }
+    let _ = try { std.sys.Stdio.write_out(out.view_of())? } catch { std.sys.IoError { .. } => return 1u8 }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let home = std.sys.Env.var("HOME") ?? ""
+        run(args, home)
+    }
+}

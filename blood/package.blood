@@ -1,0 +1,7 @@
+Package {
+    name: "bloodcast",
+    entry: "bloodcast.main",
+    deps: [
+        Dep { name: "fuzzy", source: .Blood },
+    ],
+}

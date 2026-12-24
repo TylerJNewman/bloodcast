@@ -1,0 +1,40 @@
+{
+  "flow": "bloodcast",
+  "goal": {
+    "target": "train.p50_us",
+    "direction": "lower",
+    "validation_check": ["val.top1_acc", "val.mrr_at_8", "val.neg_specificity", "val.p50_us", "val.p95_us"],
+    "fixed_eval_regression_suite": "eval/queries_test.json"
+  },
+  "corpus": "eval/corpus.tsv",
+  "frecency": "eval/frecency.tsv",
+  "train_split": "eval/queries_train.json",
+  "val_split": "eval/queries_val.json",
+  "test_split": "eval/queries_test.json",
+  "metrics": [
+    { "id": "top1_acc", "label": "Top-1 Acc", "kind": "binary" },
+    { "id": "mrr_at_8", "label": "MRR@8", "kind": "continuous" },
+    { "id": "neg_specificity", "label": "Neg Spec", "kind": "binary" }
+  ],
+  "perf_fields": ["p50_us", "p95_us", "fresh_process_ms", "peak_rss_mib", "binary_kib"],
+  "harness_paths": [
+    "eval/run_eval.py",
+    "eval/test_concurrency.py",
+    "eval/corpus.tsv",
+    "eval/frecency.tsv",
+    "eval/queries_train.json",
+    "eval/queries_val.json",
+    "eval/queries_test.json"
+  ],
+  "rounds": [
+    { "variant": "rust-litecast", "status": "baseline", "note": "Rust nucleo-matcher (Pattern::parse + per-query Matcher::new + full sort)" },
+    { "variant": "rust-tuned", "status": "baseline", "note": "Rust nucleo-matcher (pre-allocated Matcher + Utf32String + literal multi-term fuzzy + full sort)" },
+    { "variant": "rust-bitmask", "status": "baseline", "note": "Rust nucleo-matcher + L1 u32 bitmask + acronym/prefix bonus + full sort" },
+    { "variant": "rust-bitmask-top8", "status": "baseline", "note": "Rust nucleo-matcher + L1 u32 bitmask + acronym/prefix bonus + bounded top-8 insertion + deterministic tie-breaking" },
+    { "variant": "blood-v0", "status": "baseline", "note": "Blood 0.0.22 pkg/fuzzy linear scan + bounded top-8 insertion" },
+    { "variant": "blood-v1", "status": "kept", "note": "Structural prefix + CamelCase/all-caps word-initial acronym bonus" },
+    { "variant": "blood-v2", "status": "reverted", "note": "Flat buffer scan_ascii_records + 220 KiB byte_to_idx regressed p95, fresh-process time, and binary size on 2.1k corpus" },
+    { "variant": "blood-v3", "status": "kept", "note": "8.7 KiB L1-resident u32 ASCII bitmask prefilter + zero-alloc Span parsing + bounded top-8 + locked atomic persistent frecency" }
+  ],
+  "current_best": "blood-v3"
+}

@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.pyc
+blood/.blood/
+blood/bloodcast
+blood/bloodcast-*
+rust-baseline/target/
+.claude/hillclimb/bloodcast/*/
