@@ -52,7 +52,7 @@ extern service MacUI {
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
     fn push_result(kind: u8, name: [u8], target: [u8], score: i64) = "bc_ui_push_result";
-    fn render_results(elapsed_ns: u64, total_items: u64, is_search: u32) = "bc_ui_render_results";
+    fn render_results() = "bc_ui_render_results";
     fn hide() = "bc_ui_hide";
     fn open_app(path: [u8]) -> i32 = "bc_ui_open_app";
     fn run_window_cmd(cmd: [u8]) -> i32 = "bc_ui_run_window_cmd";
@@ -1017,7 +1017,7 @@ pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
     }
 }
 
-priv fn push_ui_hits(index: Index, top: Vec<Hit>, elapsed_ns: u64, is_search: u32) needs { MacUI } {
+priv fn push_ui_hits(index: Index, top: Vec<Hit>) needs { MacUI } {
     MacUI.clear_results()
     let i: u64 = 0
     while i < top.len() {
@@ -1026,7 +1026,7 @@ priv fn push_ui_hits(index: Index, top: Vec<Hit>, elapsed_ns: u64, is_search: u3
         MacUI.push_result(e.kind, e.name, e.target, h.score)
         i += 1
     }
-    MacUI.render_results(elapsed_ns, index.entries.len(), is_search)
+    MacUI.render_results()
 }
 
 priv fn load_ui_index(home: str, frec_path: str, allow_missing: bool, now_ts: u64) -> Index needs { std.sys.Fs } fails { FrecencyError } {
@@ -1063,7 +1063,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let qbuf = Vec.filled<u8>(512u64, 0u8)
 
     top_default_entries(index, 8u64, mut top)
-    push_ui_hits(index, top, 0u64, 0u32)
+    push_ui_hits(index, top)
 
     while true {
         let ev = UiEvent { kind: 0u32, query_len: 0u32, row_index: 0u32 }
@@ -1087,22 +1087,18 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
             }
             if qstr.is_empty() {
                 top_default_entries(index, 8u64, mut top)
-                push_ui_hits(index, top, 0u64, 0u32)
+                push_ui_hits(index, top)
             } else {
-                let t0 = std.sys.Clock.now()
                 query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
-                let t1 = std.sys.Clock.now()
-                push_ui_hits(index, top, t1 - t0, 1u32)
+                push_ui_hits(index, top)
             }
         } else if ev.kind == 1u32 {
             if qstr.is_empty() {
                 top_default_entries(index, 8u64, mut top)
-                push_ui_hits(index, top, 0u64, 0u32)
+                push_ui_hits(index, top)
             } else {
-                let t0 = std.sys.Clock.now()
                 query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
-                let t1 = std.sys.Clock.now()
-                push_ui_hits(index, top, t1 - t0, 1u32)
+                push_ui_hits(index, top)
             }
         } else if ev.kind == 2u32 {
             let ridx = ev.row_index.to_u64()

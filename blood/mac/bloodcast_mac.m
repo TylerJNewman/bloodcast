@@ -12,11 +12,10 @@
 
 enum {
     BC_MAX_RESULTS = 8,
-    BC_PANEL_W = 680,
-    BC_HEADER_H = 62,
-    BC_ROW_H = 44,
+    BC_PANEL_W = 640,
+    BC_HEADER_H = 58,
+    BC_ROW_H = 42,
     BC_LIST_PAD = 10,
-    BC_FOOTER_H = 34,
 };
 
 static uint8_t g_result_kinds[BC_MAX_RESULTS];
@@ -54,16 +53,10 @@ static BloodCastPanel *g_panel = nil;
 static BloodCastDelegate *g_delegate = nil;
 static BloodCastDropletView *g_droplet_view = nil;
 static NSTextField *g_search_field = nil;
-static NSTextField *g_badge_label = nil;
-static NSView *g_badge_pill = nil;
-static NSView *g_footer_dot = nil;
-static NSTextField *g_footer_left = nil;
-static NSTextField *g_footer_hints = nil;
 static NSTextField *g_empty_label = nil;
 static NSMutableArray<BloodCastRowView *> *g_row_views = nil;
 static NSView *g_tint_view = nil;
 static NSView *g_divider_top = nil;
-static NSView *g_divider_bottom = nil;
 static CAGradientLayer *g_bg_gradient = nil;
 static CAGradientLayer *g_top_sheen = nil;
 
@@ -200,7 +193,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 @implementation BloodCastDropletView
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSImage *img = bc_droplet_image(22.0, bc_rgba(224, 72, 86, 1.0));
+    NSImage *img = bc_droplet_image(20.0, bc_rgba(224, 72, 86, 1.0));
     [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
 }
 @end
@@ -211,9 +204,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 @property (nonatomic, strong) NSView *iconBg;
 @property (nonatomic, strong) NSImageView *iconView;
 @property (nonatomic, strong) NSTextField *titleLabel;
-@property (nonatomic, strong) NSTextField *subLabel;
-@property (nonatomic, strong) NSView *keyBadge;
-@property (nonatomic, strong) NSTextField *keyLabel;
+@property (nonatomic, strong) NSTextField *returnHint;
 @end
 
 @implementation BloodCastRowView
@@ -226,47 +217,37 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
         self.layer.cornerRadius = 10.0;
         self.layer.masksToBounds = YES;
 
-        self.accentBar = [[NSView alloc] initWithFrame:NSMakeRect(6, 11, 3, 22)];
+        self.accentBar = [[NSView alloc] initWithFrame:NSMakeRect(6, 10, 3, 22)];
         self.accentBar.wantsLayer = YES;
         self.accentBar.layer.cornerRadius = 1.5;
         self.accentBar.layer.backgroundColor = bc_rgba(232, 74, 88, 1.0).CGColor;
         self.accentBar.hidden = YES;
         [self addSubview:self.accentBar];
 
-        self.iconBg = [[NSView alloc] initWithFrame:NSMakeRect(16, 9, 26, 26)];
+        self.iconBg = [[NSView alloc] initWithFrame:NSMakeRect(16, 8, 26, 26)];
         self.iconBg.wantsLayer = YES;
         self.iconBg.layer.cornerRadius = 6.0;
         self.iconBg.layer.backgroundColor = bc_rgba(215, 56, 70, 0.16).CGColor;
         self.iconBg.hidden = YES;
         [self addSubview:self.iconBg];
 
-        self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 9, 26, 26)];
+        self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 8, 26, 26)];
         self.iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
         [self addSubview:self.iconView];
 
         self.titleLabel = [NSTextField labelWithString:@""];
-        self.titleLabel.frame = NSMakeRect(52, 13, 410, 20);
+        self.titleLabel.frame = NSMakeRect(52, 12, 520, 20);
         self.titleLabel.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightMedium];
         self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:self.titleLabel];
 
-        self.subLabel = [NSTextField labelWithString:@""];
-        self.subLabel.frame = NSMakeRect(468, 14, 115, 16);
-        self.subLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
-        self.subLabel.alignment = NSTextAlignmentRight;
-        self.subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self addSubview:self.subLabel];
-
-        self.keyBadge = [[NSView alloc] initWithFrame:NSMakeRect(594, 12, 54, 20)];
-        self.keyBadge.wantsLayer = YES;
-        self.keyBadge.layer.cornerRadius = 5.0;
-        [self addSubview:self.keyBadge];
-
-        self.keyLabel = [NSTextField labelWithString:@""];
-        self.keyLabel.frame = NSMakeRect(0, 2, 54, 16);
-        self.keyLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightMedium];
-        self.keyLabel.alignment = NSTextAlignmentCenter;
-        [self.keyBadge addSubview:self.keyLabel];
+        self.returnHint = [NSTextField labelWithString:@"↩"];
+        self.returnHint.frame = NSMakeRect(584, 13, 24, 16);
+        self.returnHint.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+        self.returnHint.textColor = bc_rgba(238, 168, 174, 0.72);
+        self.returnHint.alignment = NSTextAlignmentRight;
+        self.returnHint.hidden = YES;
+        [self addSubview:self.returnHint];
     }
     return self;
 }
@@ -278,28 +259,22 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
         self.layer.borderWidth = 1.0;
         self.accentBar.hidden = NO;
         self.titleLabel.textColor = bc_rgba(255, 246, 246, 1.0);
-        self.subLabel.textColor = bc_rgba(230, 190, 194, 0.72);
-        self.keyBadge.layer.backgroundColor = bc_rgba(226, 68, 82, 0.26).CGColor;
-        self.keyLabel.textColor = bc_rgba(255, 224, 228, 0.96);
-        self.keyLabel.stringValue = [NSString stringWithFormat:@"↩ ⌘%u", self.rowIndex + 1];
+        self.returnHint.hidden = NO;
     } else {
         self.layer.backgroundColor = NSColor.clearColor.CGColor;
         self.layer.borderWidth = 0.0;
         self.accentBar.hidden = YES;
         self.titleLabel.textColor = bc_rgba(236, 222, 224, 0.92);
-        self.subLabel.textColor = bc_rgba(198, 168, 172, 0.46);
-        self.keyBadge.layer.backgroundColor = bc_rgba(210, 62, 76, 0.10).CGColor;
-        self.keyLabel.textColor = bc_rgba(218, 178, 182, 0.56);
-        self.keyLabel.stringValue = [NSString stringWithFormat:@"⌘%u", self.rowIndex + 1];
+        self.returnHint.hidden = YES;
     }
     self.iconBg.hidden = !isCmd;
     if (isCmd) {
-        self.iconView.frame = NSMakeRect(20, 13, 18, 18);
+        self.iconView.frame = NSMakeRect(20, 12, 18, 18);
         if (@available(macOS 11.0, *)) {
             self.iconView.contentTintColor = selected ? bc_rgba(255, 168, 176, 1.0) : bc_rgba(226, 118, 128, 0.90);
         }
     } else {
-        self.iconView.frame = NSMakeRect(16, 9, 26, 26);
+        self.iconView.frame = NSMakeRect(16, 8, 26, 26);
         if (@available(macOS 11.0, *)) {
             self.iconView.contentTintColor = nil;
         }
@@ -361,12 +336,11 @@ static void bc_position_panel_for_height(CGFloat totalH) {
     }
 
     CGFloat headerY = totalH - BC_HEADER_H;
-    g_search_field.frame = NSMakeRect(50, headerY + 15, 496, 30);
-    g_badge_pill.frame = NSMakeRect(BC_PANEL_W - 116, headerY + 20, 96, 22);
+    g_search_field.frame = NSMakeRect(48, headerY + 13, BC_PANEL_W - 68, 30);
     g_divider_top.frame = NSMakeRect(16, headerY, BC_PANEL_W - 32, 1);
 
     if (g_droplet_view != nil) {
-        g_droplet_view.frame = NSMakeRect(19, headerY + 20, 22, 22);
+        g_droplet_view.frame = NSMakeRect(18, headerY + 19, 20, 20);
     }
 
     CGFloat listTop = headerY - BC_LIST_PAD;
@@ -380,15 +354,7 @@ static void bc_position_panel_for_height(CGFloat totalH) {
             rv.hidden = YES;
         }
     }
-    g_empty_label.frame = NSMakeRect(20, BC_FOOTER_H + 18, BC_PANEL_W - 40, 22);
-    g_divider_bottom.frame = NSMakeRect(16, BC_FOOTER_H, BC_PANEL_W - 32, 1);
-    g_footer_left.frame = NSMakeRect(30, 9, 300, 16);
-    if (g_footer_dot != nil) {
-        g_footer_dot.frame = NSMakeRect(18, 14, 6, 6);
-    }
-    if (g_footer_hints != nil) {
-        g_footer_hints.frame = NSMakeRect(BC_PANEL_W - 332, 9, 314, 16);
-    }
+    g_empty_label.frame = NSMakeRect(20, 18, BC_PANEL_W - 40, 22);
 }
 
 static void bc_capture_prev_app(void) {
@@ -608,7 +574,7 @@ static dispatch_source_t bc_install_signal(int sig) {
 }
 
 static void bc_build_panel(void) {
-    CGFloat initH = BC_HEADER_H + BC_LIST_PAD * 2 + BC_ROW_H * BC_MAX_RESULTS + BC_FOOTER_H;
+    CGFloat initH = BC_HEADER_H + BC_LIST_PAD * 2 + BC_ROW_H * BC_MAX_RESULTS;
     g_panel = [[BloodCastPanel alloc] initWithContentRect:NSMakeRect(0, 0, BC_PANEL_W, initH)
                                                 styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                   backing:NSBackingStoreBuffered
@@ -628,7 +594,7 @@ static void bc_build_panel(void) {
     vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     vev.state = NSVisualEffectStateActive;
     vev.wantsLayer = YES;
-    vev.layer.cornerRadius = 18.0;
+    vev.layer.cornerRadius = 16.0;
     vev.layer.masksToBounds = YES;
     vev.layer.borderWidth = 1.0;
     vev.layer.borderColor = bc_rgba(220, 62, 74, 0.36).CGColor;
@@ -658,38 +624,23 @@ static void bc_build_panel(void) {
     g_top_sheen.endPoint = CGPointMake(1.0, 0.5);
     [g_tint_view.layer addSublayer:g_top_sheen];
 
-    g_droplet_view = [[BloodCastDropletView alloc] initWithFrame:NSMakeRect(19, initH - 42, 22, 22)];
+    g_droplet_view = [[BloodCastDropletView alloc] initWithFrame:NSMakeRect(18, initH - 39, 20, 20)];
     [vev addSubview:g_droplet_view];
 
-    g_search_field = [[NSTextField alloc] initWithFrame:NSMakeRect(50, initH - 47, 496, 30)];
+    g_search_field = [[NSTextField alloc] initWithFrame:NSMakeRect(48, initH - 45, BC_PANEL_W - 68, 30)];
     g_search_field.bordered = NO;
     g_search_field.drawsBackground = NO;
     g_search_field.focusRingType = NSFocusRingTypeNone;
-    g_search_field.font = [NSFont systemFontOfSize:21.0 weight:NSFontWeightRegular];
+    g_search_field.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular];
     g_search_field.textColor = bc_rgba(250, 240, 240, 1.0);
     g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
         initWithString:@"BloodCast"
             attributes:@{
                 NSForegroundColorAttributeName: bc_rgba(224, 174, 178, 0.42),
-                NSFontAttributeName: [NSFont systemFontOfSize:21.0 weight:NSFontWeightRegular],
+                NSFontAttributeName: [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular],
             }];
     g_search_field.delegate = g_delegate;
     [vev addSubview:g_search_field];
-
-    g_badge_pill = [[NSView alloc] initWithFrame:NSMakeRect(BC_PANEL_W - 116, initH - 42, 96, 22)];
-    g_badge_pill.wantsLayer = YES;
-    g_badge_pill.layer.cornerRadius = 6.0;
-    g_badge_pill.layer.backgroundColor = bc_rgba(218, 56, 70, 0.14).CGColor;
-    g_badge_pill.layer.borderColor = bc_rgba(228, 72, 86, 0.30).CGColor;
-    g_badge_pill.layer.borderWidth = 1.0;
-    [vev addSubview:g_badge_pill];
-
-    g_badge_label = [NSTextField labelWithString:@"BloodCast"];
-    g_badge_label.frame = NSMakeRect(0, 3, 96, 16);
-    g_badge_label.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightSemibold];
-    g_badge_label.textColor = bc_rgba(238, 126, 136, 0.88);
-    g_badge_label.alignment = NSTextAlignmentCenter;
-    [g_badge_pill addSubview:g_badge_label];
 
     g_divider_top = [[NSView alloc] initWithFrame:NSMakeRect(16, initH - BC_HEADER_H, BC_PANEL_W - 32, 1)];
     g_divider_top.wantsLayer = YES;
@@ -704,34 +655,12 @@ static void bc_build_panel(void) {
         [g_row_views addObject:rv];
     }
 
-    g_empty_label = [NSTextField labelWithString:@"No matching apps or commands"];
+    g_empty_label = [NSTextField labelWithString:@"No matches"];
     g_empty_label.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    g_empty_label.textColor = bc_rgba(214, 174, 178, 0.55);
+    g_empty_label.textColor = bc_rgba(214, 174, 178, 0.50);
     g_empty_label.alignment = NSTextAlignmentCenter;
     g_empty_label.hidden = YES;
     [vev addSubview:g_empty_label];
-
-    g_divider_bottom = [[NSView alloc] initWithFrame:NSMakeRect(16, BC_FOOTER_H, BC_PANEL_W - 32, 1)];
-    g_divider_bottom.wantsLayer = YES;
-    g_divider_bottom.layer.backgroundColor = bc_rgba(218, 60, 74, 0.16).CGColor;
-    [vev addSubview:g_divider_bottom];
-
-    g_footer_dot = [[NSView alloc] initWithFrame:NSMakeRect(18, 14, 6, 6)];
-    g_footer_dot.wantsLayer = YES;
-    g_footer_dot.layer.cornerRadius = 3.0;
-    g_footer_dot.layer.backgroundColor = bc_rgba(226, 70, 84, 0.92).CGColor;
-    [vev addSubview:g_footer_dot];
-
-    g_footer_left = [NSTextField labelWithString:@"BloodCast"];
-    g_footer_left.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
-    g_footer_left.textColor = bc_rgba(218, 182, 186, 0.66);
-    [vev addSubview:g_footer_left];
-
-    g_footer_hints = [NSTextField labelWithString:@"↩ Open   ↑↓ Move   ⌘1-8 Jump   ⎋ Esc"];
-    g_footer_hints.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
-    g_footer_hints.textColor = bc_rgba(206, 168, 172, 0.48);
-    g_footer_hints.alignment = NSTextAlignmentRight;
-    [vev addSubview:g_footer_hints];
 
     g_panel.contentView = vev;
     bc_position_panel_for_height(initH);
@@ -747,18 +676,18 @@ static void bc_setup_status_bar(void) {
         g_status_item.button.toolTip = [NSString stringWithFormat:@"BloodCast%@", suffix];
     }
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"BloodCast"];
-    NSString *openTitle = [NSString stringWithFormat:@"Open BloodCast%@", suffix];
+    NSString *openTitle = [NSString stringWithFormat:@"Open%@", suffix];
     NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:openTitle action:@selector(menuOpen:) keyEquivalent:@""];
     openItem.target = g_delegate;
     [menu addItem:openItem];
 
-    NSMenuItem *refItem = [[NSMenuItem alloc] initWithTitle:@"Refresh Apps" action:@selector(menuRefresh:) keyEquivalent:@""];
+    NSMenuItem *refItem = [[NSMenuItem alloc] initWithTitle:@"Refresh" action:@selector(menuRefresh:) keyEquivalent:@""];
     refItem.target = g_delegate;
     [menu addItem:refItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit BloodCast" action:@selector(menuQuit:) keyEquivalent:@""];
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit" action:@selector(menuQuit:) keyEquivalent:@""];
     quitItem.target = g_delegate;
     [menu addItem:quitItem];
 
@@ -926,40 +855,21 @@ void bc_ui_push_result(
     }
 }
 
-void bc_ui_render_results(uint64_t elapsed_ns, uint64_t total_items, uint32_t is_search) {
+void bc_ui_render_results(void) {
     @autoreleasepool {
         if (g_selected >= (int32_t)g_result_count) {
             g_selected = 0;
         }
         for (uint32_t i = 0; i < g_result_count; i++) {
             BloodCastRowView *rv = g_row_views[i];
-            NSString *name = g_result_names[i];
-            NSString *target = g_result_targets[i];
-            rv.titleLabel.stringValue = name;
-            if (g_result_kinds[i] == 0) {
-                rv.subLabel.stringValue = @"Application";
-            } else if (g_result_kinds[i] == 1) {
-                rv.subLabel.stringValue = @"Command";
-            } else {
-                rv.subLabel.stringValue = @"File";
-            }
-            rv.iconView.image = bc_icon_for_result(g_result_kinds[i], target);
+            rv.titleLabel.stringValue = g_result_names[i];
+            rv.iconView.image = bc_icon_for_result(g_result_kinds[i], g_result_targets[i]);
         }
         bc_refresh_selection_visuals();
 
-        if (is_search != 0) {
-            double us = (double)elapsed_ns / 1000.0;
-            g_badge_label.stringValue = [NSString stringWithFormat:@"%.1f µs", us];
-            g_footer_left.stringValue = [NSString stringWithFormat:@"BloodCast · %u of %llu", g_result_count, (unsigned long long)total_items];
-        } else {
-            g_badge_label.stringValue = @"BloodCast";
-            g_footer_left.stringValue = [NSString stringWithFormat:@"BloodCast · %llu items", (unsigned long long)total_items];
-        }
-
-        CGFloat listH = g_result_count > 0 ? ((CGFloat)g_result_count * BC_ROW_H + BC_LIST_PAD * 2) : 58.0;
+        CGFloat listH = g_result_count > 0 ? ((CGFloat)g_result_count * BC_ROW_H + BC_LIST_PAD * 2) : 56.0;
         g_empty_label.hidden = (g_result_count > 0);
-        CGFloat totalH = BC_HEADER_H + listH + BC_FOOTER_H;
-        bc_position_panel_for_height(totalH);
+        bc_position_panel_for_height(BC_HEADER_H + listH);
     }
 }
 

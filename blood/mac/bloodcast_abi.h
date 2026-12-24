@@ -34,7 +34,7 @@ void bc_ui_push_result(
     size_t target_len,
     int64_t score
 );
-void bc_ui_render_results(uint64_t elapsed_ns, uint64_t total_items, uint32_t is_search);
+void bc_ui_render_results(void);
 void bc_ui_hide(void);
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len);
