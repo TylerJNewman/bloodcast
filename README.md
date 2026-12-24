@@ -1,7 +1,8 @@
 # BloodCast
 
-Ultra-lean macOS launcher search and persistent frecency engine written in [Blood](https://github.com/anomalyco/blood) (`0.0.22`), inspired by [Litecast](https://github.com/kumayu0108/litecast) and benchmarked against Rust (`nucleo-matcher`) across matched algorithmic controls.
+Ultra-lean native macOS launcher and persistent frecency search engine written in [Blood](https://github.com/anomalyco/blood) (`0.0.22`) with a minimal Objective-C AppKit bridge, inspired by [Litecast](https://github.com/kumayu0108/litecast) and benchmarked against Rust (`nucleo-matcher`) across matched algorithmic controls.
 
+- **Native macOS floating launcher (`BloodCast.app`):** subtle dark crimson translucent `NSPanel` (~476 KiB single stripped binary), global `Cmd+Space` hotkey (with automatic `Option+Space` fallback if Spotlight owns `Cmd+Space`), menu bar quick menu, live microsecond query timing badge, `Cmd+1..8` jump shortcuts, and built-in Accessibility window tiling.
 - **Zero Spotlight (`mdfind`) dependency:** scans `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, `/Applications/Utilities`, and `~/Applications` directly alongside built-in window commands.
 - **Persistent frecency ranking:** returns `0` when `count == 0`, otherwise `min(floor(ln(count + 1) * 60) + recency_tier, 400)` with recency tiers (`0d = +120`, `1-2d = +80`, `3-6d = +50`, `7-29d = +20`, `30+d = 0`). Writes serialize under an exclusive lock file (`<path>.lock`), maintain monotonic `last_ts = max(prev.last_ts, now_ts)`, sync a unique `CreateNew` temp file (`Fs.sync(..., Ordered)`), and replace via atomic `rename` (without an explicit parent-directory `fsync` for power-loss durability). Loading fails closed on missing explicit files, unreadable files, duplicate IDs, malformed rows, zero counts, or control-character IDs without overwriting existing history.
 - **Train / validation / fixed evaluation & regression suite:** 100 disjoint queries across three splits (30 train, 30 validation, 40 fixed evaluation & regression cases) over a 2,178-entry corpus ([eval/run_eval.py](eval/run_eval.py)).
@@ -62,13 +63,48 @@ Key observations on this synthetic workload:
 - **Controlled comparison (`blood-v3` vs `rust-bitmask-top8`):** with matched bitmask prefiltering, structural ranking, bounded top-8 insertion, and tie-breaking, `blood-v3` runs **2.4x faster at Eval p95** (`18.4 us` vs `44.1 us`), **2.5x faster at Val p95** (`15.0 us` vs `37.0 us`), **1.4x faster at Eval p50** (`1.4 us` vs `2.0 us`), and ships an **11% smaller stripped binary** (`420.8 KiB` vs `473.6 KiB`) with slightly higher peak RSS (`3.12 MiB` vs `2.88 MiB`). The sole Top-1 difference on the 40-query suite (`30/30` vs `29/30`) is a close scoring difference on the ambiguous acronym `mc`: Blood ranks `MonitorControl` first (`587` vs `585`), while Rust ranks `Mission Control` first (`593` vs `589`).
 - **Reverted experiment (`blood-v2`):** packing names into a flat buffer with `fuzzy.Matcher.scan_ascii_records` plus a 220 KiB byte-offset lookup table regressed p95, fresh-process time, and binary size on this 2.1k corpus, so it was reverted in favor of the 8.7 KiB L1-resident `Vec<u32>` bitmask in `blood-v3`.
 
-## Quick Start
+## Install BloodCast.app (macOS Apple Silicon, macOS 15+)
 
-Requires [Blood](https://github.com/anomalyco/blood) (`0.0.22`) and optionally Rust (`cargo`) for the comparison baseline.
+### Option 1: Build & Install from Source (Recommended)
+
+Requires macOS and [Blood](https://github.com/anomalyco/blood) (`0.0.22`):
+
+```bash
+git clone https://github.com/TylerJNewman/bloodcast.git
+cd bloodcast
+./install-app.sh
+```
+
+`install-app.sh` builds and ad-hoc signs `~/Applications/BloodCast.app`, registers a per-user LaunchAgent (`~/Library/LaunchAgents/com.bloodcast.launcher.plist` with `RunAtLoad`, no unconditional `KeepAlive` so Quit persists), and starts BloodCast in the background. Pass `--no-launch-agent` to skip the LaunchAgent or `--no-open` to install without launching immediately.
+
+### Option 2: Prebuilt Ad-Hoc Release Zip
+
+Download `BloodCast-v0.1.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases) (Apple Silicon, macOS 15+, **ad-hoc signed, not notarized**):
+
+```bash
+unzip BloodCast-v0.1.0-macos-arm64.zip -d ~/Applications/
+xattr -dr com.apple.quarantine ~/Applications/BloodCast.app
+open ~/Applications/BloodCast.app
+```
+
+If Spotlight still owns `Cmd+Space` on your Mac, disable it in **System Settings -> Keyboard -> Keyboard Shortcuts -> Spotlight -> Show Spotlight search** (BloodCast automatically falls back to `Option+Space` if `Cmd+Space` is taken).
+
+### Shortcuts, Local Data & Permissions
+
+- **Shortcuts:** `Cmd+Space` toggle (`Option+Space` fallback), `↑`/`↓` or `Ctrl+P`/`Ctrl+N` move, `Return` open, `Cmd+1..8` jump directly, `Cmd+R` refresh apps, `Esc` clear/close, `Cmd+Q` quit.
+- **Local data only (zero telemetry):** activation counts, timestamps, and stable entry IDs (including full application paths) are stored locally in `~/.local/state/bloodcast/frecency.tsv`. Installer LaunchAgent logs go to `~/Library/Logs/bloodcast.log`.
+- **Accessibility permission:** required only if you run BloodCast's built-in window-tiling commands (grant in **System Settings -> Privacy & Security -> Accessibility**).
+
+## CLI Quick Start
+
+Requires macOS, [Blood](https://github.com/anomalyco/blood) (`0.0.22`), and optionally Rust (`cargo`) for the comparison baseline.
 
 ```bash
 ./build.sh
 ./blood/bloodcast --help
+
+# Launch the native floating panel directly
+./blood/bloodcast --ui
 
 # Search installed macOS apps + window commands directly (no Spotlight)
 # Output columns: score\tname\ttarget\tid
@@ -104,7 +140,7 @@ python3 eval/run_eval.py --passes 5 --iters 200 --include-test \
 ## Roadmap
 
 1. Scoped non-code file walker (respecting ignore/exclude lists without `fseventsd` churn).
-2. Native AppKit `NSPanel` + global `Cmd+Space` hotkey + `AXUIElement` window-tiling shim via Blood's macOS Objective-C FFI (`pkg/ui/desktop/mac`).
+2. Developer ID signed and notarized release builds alongside user-customizable hotkey and theme accents.
 
 ## License
 
