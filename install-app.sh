@@ -144,42 +144,31 @@ codesign --force --deep --sign - --identifier com.bloodcast.launcher "$APP_DIR" 
 
 if [[ "$ENABLE_LAUNCH_AGENT" == "1" ]]; then
   mkdir -p "$LAUNCH_AGENTS_DIR" "$HOME/Library/Logs"
-  cat > "$PLIST_PATH" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.bloodcast.launcher</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$APP_DIR/Contents/MacOS/bloodcast</string>
-        <string>--ui</string>
-        <string>--background</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>$HOME/Library/Logs/bloodcast.log</string>
-    <key>StandardErrorPath</key>
-    <string>$HOME/Library/Logs/bloodcast.log</string>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>HOME</key>
-        <string>$HOME</string>
-    </dict>
-</dict>
-</plist>
-PLIST
-  launchctl bootout "gui/$(id -u)/com.bloodcast.launcher" 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    launchctl print "gui/$(id -u)/com.bloodcast.launcher" >/dev/null 2>&1 || break
-    sleep 0.2
-  done
-  launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
-  launchctl kickstart -k "gui/$(id -u)/com.bloodcast.launcher"
+  swift - "$PLIST_PATH" "$APP_DIR/Contents/MacOS/bloodcast" "$HOME/Library/Logs/bloodcast.log" "$HOME" <<'SWIFT'
+import Foundation
+
+let args = CommandLine.arguments
+let plist: [String: Any] = [
+    "Label": "com.bloodcast.launcher",
+    "ProgramArguments": [args[2], "--ui", "--background"],
+    "RunAtLoad": true,
+    "StandardOutPath": args[3],
+    "StandardErrorPath": args[3],
+    "EnvironmentVariables": ["HOME": args[4]],
+]
+let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+try data.write(to: URL(fileURLWithPath: args[1]))
+SWIFT
+  plutil -lint "$PLIST_PATH" >/dev/null
+  if [[ "$OPEN_NOW" == "1" ]]; then
+    launchctl bootout "gui/$(id -u)/com.bloodcast.launcher" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      launchctl print "gui/$(id -u)/com.bloodcast.launcher" >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+    launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
+    launchctl kickstart -k "gui/$(id -u)/com.bloodcast.launcher"
+  fi
 elif [[ "$OPEN_NOW" == "1" ]]; then
   open "$APP_DIR"
 fi

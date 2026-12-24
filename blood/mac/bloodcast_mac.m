@@ -19,14 +19,10 @@ enum {
     BC_FOOTER_H = 34,
 };
 
-typedef struct {
-    uint8_t kind;
-    char name[256];
-    char target[1024];
-    int64_t score;
-} bc_result_t;
-
-static bc_result_t g_results[BC_MAX_RESULTS];
+static uint8_t g_result_kinds[BC_MAX_RESULTS];
+static int64_t g_result_scores[BC_MAX_RESULTS];
+static NSMutableArray<NSString *> *g_result_names = nil;
+static NSMutableArray<NSString *> *g_result_targets = nil;
 static uint32_t g_result_count = 0;
 static int32_t g_selected = 0;
 
@@ -35,6 +31,7 @@ static volatile int g_has_pending_event = 0;
 static volatile uint32_t g_pending_row = 0;
 static volatile int g_should_stop = 0;
 static int g_initialized = 0;
+static pid_t g_prev_pid = 0;
 
 static EventHandlerRef g_event_handler = NULL;
 static EventHotKeyRef g_hotkey_ref = NULL;
@@ -42,6 +39,7 @@ static dispatch_source_t g_sigterm_src = nil;
 static dispatch_source_t g_sigint_src = nil;
 
 static NSString *g_current_query = @"";
+static NSString *g_hotkey_label = @"";
 static NSMutableDictionary<NSString *, NSImage *> *g_icon_cache = nil;
 static NSStatusItem *g_status_item = nil;
 
@@ -68,6 +66,28 @@ static NSView *g_divider_top = nil;
 static NSView *g_divider_bottom = nil;
 static CAGradientLayer *g_bg_gradient = nil;
 static CAGradientLayer *g_top_sheen = nil;
+
+static size_t bc_utf8_truncate_len(const char *s, size_t len, size_t cap) {
+    if (len <= cap) {
+        return len;
+    }
+    size_t n = cap;
+    while (n > 0 && (((unsigned char)s[n]) & 0xC0) == 0x80) {
+        n--;
+    }
+    if (n > 0) {
+        unsigned char lead = (unsigned char)s[n - 1];
+        size_t need = 1;
+        if ((lead & 0x80) == 0) need = 1;
+        else if ((lead & 0xE0) == 0xC0) need = 2;
+        else if ((lead & 0xF0) == 0xE0) need = 3;
+        else if ((lead & 0xF8) == 0xF0) need = 4;
+        if (need > 1 && (n - 1) + need > cap) {
+            n--;
+        }
+    }
+    return n;
+}
 
 static void bc_wake_app(void) {
     @autoreleasepool {
@@ -300,7 +320,7 @@ static void bc_refresh_selection_visuals(void) {
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
         BloodCastRowView *rv = g_row_views[i];
         if (i < g_result_count) {
-            [rv applySelected:((int32_t)i == g_selected) isCommand:(g_results[i].kind != 0)];
+            [rv applySelected:((int32_t)i == g_selected) isCommand:(g_result_kinds[i] != 0)];
         }
     }
 }
@@ -371,10 +391,21 @@ static void bc_position_panel_for_height(CGFloat totalH) {
     }
 }
 
+static void bc_capture_prev_app(void) {
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    pid_t self_pid = getpid();
+    if (front != nil && front.processIdentifier > 0 && front.processIdentifier != self_pid) {
+        g_prev_pid = front.processIdentifier;
+    } else {
+        g_prev_pid = 0;
+    }
+}
+
 static void bc_show_panel(void) {
     if (g_panel == nil) {
         return;
     }
+    bc_capture_prev_app();
     g_current_query = @"";
     g_search_field.stringValue = @"";
     g_selected = 0;
@@ -708,14 +739,16 @@ static void bc_build_panel(void) {
 
 static void bc_setup_status_bar(void) {
     g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
+    NSString *suffix = g_hotkey_label.length > 0 ? [NSString stringWithFormat:@" (%@)", g_hotkey_label] : @"";
     if (g_status_item.button != nil) {
         NSImage *icon = bc_droplet_image(16.0, bc_rgba(224, 68, 82, 1.0));
         icon.template = NO;
         g_status_item.button.image = icon;
-        g_status_item.button.toolTip = @"BloodCast (⌘Space)";
+        g_status_item.button.toolTip = [NSString stringWithFormat:@"BloodCast%@", suffix];
     }
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"BloodCast"];
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open BloodCast (⌘Space)" action:@selector(menuOpen:) keyEquivalent:@""];
+    NSString *openTitle = [NSString stringWithFormat:@"Open BloodCast%@", suffix];
+    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:openTitle action:@selector(menuOpen:) keyEquivalent:@""];
     openItem.target = g_delegate;
     [menu addItem:openItem];
 
@@ -758,6 +791,8 @@ int32_t bc_ui_init(uint32_t open_immediately) {
         return 0;
     }
     @autoreleasepool {
+        g_result_names = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
+        g_result_targets = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         g_delegate = [[BloodCastDelegate alloc] init];
@@ -766,7 +801,6 @@ int32_t bc_ui_init(uint32_t open_immediately) {
 
         bc_setup_edit_menu();
         bc_build_panel();
-        bc_setup_status_bar();
 
         EventTypeSpec spec;
         spec.eventClass = kEventClassKeyboard;
@@ -787,13 +821,20 @@ int32_t bc_ui_init(uint32_t open_immediately) {
         hk_id.signature = 'BCST';
         hk_id.id = 1;
         OSStatus reg = RegisterEventHotKey(kVK_Space, cmdKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
-        if (reg != noErr) {
+        if (reg == noErr) {
+            g_hotkey_label = @"⌘Space";
+        } else {
             fprintf(stderr, "bloodcast: Cmd+Space unavailable (status=%d); falling back to Option+Space\n", (int)reg);
             reg = RegisterEventHotKey(kVK_Space, optionKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
-            if (reg != noErr) {
+            if (reg == noErr) {
+                g_hotkey_label = @"⌥Space";
+            } else {
+                g_hotkey_label = @"";
                 fprintf(stderr, "bloodcast: Option+Space unavailable too (status=%d); use menu bar icon\n", (int)reg);
             }
         }
+
+        bc_setup_status_bar();
 
         g_sigterm_src = bc_install_signal(SIGTERM);
         g_sigint_src = bc_install_signal(SIGINT);
@@ -820,8 +861,8 @@ int32_t bc_ui_wait_event(
     if (g_should_stop) {
         return 0;
     }
-    @autoreleasepool {
-        while (!g_should_stop && !g_has_pending_event) {
+    while (!g_should_stop && !g_has_pending_event) {
+        @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
                                              untilDate:[NSDate distantFuture]
                                                 inMode:NSDefaultRunLoopMode
@@ -830,30 +871,33 @@ int32_t bc_ui_wait_event(
                 [NSApp sendEvent:ev];
             }
         }
-        if (g_should_stop) {
-            out_ev->kind = BC_EV_QUIT;
-            return 0;
-        }
+    }
+    if (g_should_stop) {
+        out_ev->kind = BC_EV_QUIT;
+        return 0;
+    }
+    @autoreleasepool {
         out_ev->kind = g_pending_event;
         out_ev->row_index = g_pending_row;
         g_has_pending_event = 0;
         if (query_buf != NULL && query_cap > 0) {
             const char *utf8 = [g_current_query UTF8String] ?: "";
-            size_t len = strlen(utf8);
-            if (len > query_cap) {
-                len = query_cap;
-            }
+            size_t len = bc_utf8_truncate_len(utf8, strlen(utf8), query_cap);
             if (len > 0) {
                 memcpy(query_buf, utf8, len);
             }
             out_ev->query_len = (uint32_t)len;
         }
-        return 0;
     }
+    return 0;
 }
 
 void bc_ui_clear_results(void) {
-    g_result_count = 0;
+    @autoreleasepool {
+        g_result_count = 0;
+        [g_result_names removeAllObjects];
+        [g_result_targets removeAllObjects];
+    }
 }
 
 void bc_ui_push_result(
@@ -867,21 +911,19 @@ void bc_ui_push_result(
     if (g_result_count >= BC_MAX_RESULTS) {
         return;
     }
-    bc_result_t *slot = &g_results[g_result_count++];
-    slot->kind = kind;
-    slot->score = score;
-
-    size_t ncopy = name_len < (sizeof(slot->name) - 1) ? name_len : (sizeof(slot->name) - 1);
-    if (name_ptr != NULL && ncopy > 0) {
-        memcpy(slot->name, name_ptr, ncopy);
+    @autoreleasepool {
+        NSString *name = (name_ptr != NULL && name_len > 0)
+            ? ([[NSString alloc] initWithBytes:name_ptr length:name_len encoding:NSUTF8StringEncoding] ?: @"")
+            : @"";
+        NSString *target = (target_ptr != NULL && target_len > 0)
+            ? ([[NSString alloc] initWithBytes:target_ptr length:target_len encoding:NSUTF8StringEncoding] ?: @"")
+            : @"";
+        g_result_kinds[g_result_count] = kind;
+        g_result_scores[g_result_count] = score;
+        [g_result_names addObject:name];
+        [g_result_targets addObject:target];
+        g_result_count++;
     }
-    slot->name[ncopy] = '\0';
-
-    size_t tcopy = target_len < (sizeof(slot->target) - 1) ? target_len : (sizeof(slot->target) - 1);
-    if (target_ptr != NULL && tcopy > 0) {
-        memcpy(slot->target, target_ptr, tcopy);
-    }
-    slot->target[tcopy] = '\0';
 }
 
 void bc_ui_render_results(uint64_t elapsed_ns, uint64_t total_items, uint32_t is_search) {
@@ -891,17 +933,17 @@ void bc_ui_render_results(uint64_t elapsed_ns, uint64_t total_items, uint32_t is
         }
         for (uint32_t i = 0; i < g_result_count; i++) {
             BloodCastRowView *rv = g_row_views[i];
-            NSString *name = [NSString stringWithUTF8String:g_results[i].name] ?: @"";
-            NSString *target = [NSString stringWithUTF8String:g_results[i].target] ?: @"";
+            NSString *name = g_result_names[i];
+            NSString *target = g_result_targets[i];
             rv.titleLabel.stringValue = name;
-            if (g_results[i].kind == 0) {
+            if (g_result_kinds[i] == 0) {
                 rv.subLabel.stringValue = @"Application";
-            } else if (g_results[i].kind == 1) {
+            } else if (g_result_kinds[i] == 1) {
                 rv.subLabel.stringValue = @"Command";
             } else {
                 rv.subLabel.stringValue = @"File";
             }
-            rv.iconView.image = bc_icon_for_result(g_results[i].kind, target);
+            rv.iconView.image = bc_icon_for_result(g_result_kinds[i], target);
         }
         bc_refresh_selection_visuals();
 
@@ -936,7 +978,7 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || path.length == 0) {
+        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             return -2;
         }
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -947,34 +989,50 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     return 0;
 }
 
+static int bc_copy_target_app_and_window(AXUIElementRef *out_app, AXUIElementRef *out_win) {
+    *out_app = NULL;
+    *out_win = NULL;
+    if (g_prev_pid <= 0 || g_prev_pid == getpid()) {
+        return -2;
+    }
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:g_prev_pid];
+    if (target == nil || target.terminated) {
+        return -2;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication(g_prev_pid);
+    if (app == NULL) {
+        return -3;
+    }
+    CFTypeRef win_ref = NULL;
+    AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref);
+    if (err != kAXErrorSuccess || win_ref == NULL || CFGetTypeID(win_ref) != AXUIElementGetTypeID()) {
+        if (win_ref != NULL) { CFRelease(win_ref); win_ref = NULL; }
+        err = AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref);
+        if (err != kAXErrorSuccess || win_ref == NULL || CFGetTypeID(win_ref) != AXUIElementGetTypeID()) {
+            if (win_ref != NULL) CFRelease(win_ref);
+            CFRelease(app);
+            return -4;
+        }
+    }
+    *out_app = app;
+    *out_win = (AXUIElementRef)win_ref;
+    return 0;
+}
+
 static int bc_set_front_window(double fx, double fy, double fw, double fh, int move_display) {
     @autoreleasepool {
-        usleep(45000);
         if (!AXIsProcessTrusted()) {
             NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
             return -1;
         }
-        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-        if (front == nil) {
-            return -2;
+        AXUIElementRef app = NULL;
+        AXUIElementRef win = NULL;
+        int rc = bc_copy_target_app_and_window(&app, &win);
+        if (rc != 0) {
+            return rc;
         }
-        AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
-        if (app == NULL) {
-            return -3;
-        }
-        CFTypeRef win_ref = NULL;
-        AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref);
-        if (err != kAXErrorSuccess || win_ref == NULL || CFGetTypeID(win_ref) != AXUIElementGetTypeID()) {
-            if (win_ref != NULL) { CFRelease(win_ref); win_ref = NULL; }
-            err = AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref);
-            if (err != kAXErrorSuccess || win_ref == NULL || CFGetTypeID(win_ref) != AXUIElementGetTypeID()) {
-                if (win_ref != NULL) CFRelease(win_ref);
-                CFRelease(app);
-                return -4;
-            }
-        }
-        AXUIElementRef win = (AXUIElementRef)win_ref;
+
         NSArray<NSScreen *> *screens = [NSScreen screens];
         if (screens.count == 0) {
             CFRelease(win);
@@ -1046,10 +1104,16 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
 
         AXValueRef p_ref = AXValueCreate(kAXValueTypeCGPoint, &np);
         AXValueRef s_ref = AXValueCreate(kAXValueTypeCGSize, &ns);
-        if (p_ref != NULL && s_ref != NULL) {
-            AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
-            AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
-            AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
+        int status = 0;
+        if (p_ref == NULL || s_ref == NULL) {
+            status = -7;
+        } else {
+            AXError e1 = AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
+            AXError e2 = AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
+            AXError e3 = AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
+            if (e1 != kAXErrorSuccess && e2 != kAXErrorSuccess && e3 != kAXErrorSuccess) {
+                status = (int)e3;
+            }
         }
         if (restore_enhanced) {
             AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
@@ -1058,8 +1122,41 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         if (s_ref != NULL) CFRelease(s_ref);
         CFRelease(win);
         CFRelease(app);
+        return status;
     }
-    return 0;
+}
+
+static int bc_close_captured_window_and_mission_control(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) {
+            NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            return -1;
+        }
+        AXUIElementRef app = NULL;
+        AXUIElementRef win = NULL;
+        int rc = bc_copy_target_app_and_window(&app, &win);
+        if (rc != 0) {
+            return rc;
+        }
+        CFTypeRef close_btn = NULL;
+        AXError err = AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute, &close_btn);
+        int closed = 0;
+        if (err == kAXErrorSuccess && close_btn != NULL && CFGetTypeID(close_btn) == AXUIElementGetTypeID()) {
+            if (AXUIElementPerformAction((AXUIElementRef)close_btn, kAXPressAction) == kAXErrorSuccess) {
+                closed = 1;
+            }
+        }
+        if (close_btn != NULL) CFRelease(close_btn);
+        CFRelease(win);
+        CFRelease(app);
+        if (!closed) {
+            return -8;
+        }
+        NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+        return 0;
+    }
 }
 
 int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
@@ -1086,23 +1183,7 @@ int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
         if ([cmd isEqualToString:@"move to display"]) return bc_set_front_window(0.0, 0.0, 1.0, 1.0, 1);
         if ([cmd isEqualToString:@"move to previous display"]) return bc_set_front_window(0.0, 0.0, 1.0, 1.0, -1);
         if ([cmd isEqualToString:@"close window mission control"]) {
-            usleep(45000);
-            CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
-            CGEventRef kd = CGEventCreateKeyboardEvent(src, (CGKeyCode)kVK_ANSI_W, true);
-            CGEventRef ku = CGEventCreateKeyboardEvent(src, (CGKeyCode)kVK_ANSI_W, false);
-            if (kd != NULL && ku != NULL) {
-                CGEventSetFlags(kd, kCGEventFlagMaskCommand);
-                CGEventSetFlags(ku, kCGEventFlagMaskCommand);
-                CGEventPost(kCGSessionEventTap, kd);
-                CGEventPost(kCGSessionEventTap, ku);
-            }
-            if (kd != NULL) CFRelease(kd);
-            if (ku != NULL) CFRelease(ku);
-            if (src != NULL) CFRelease(src);
-            usleep(140000);
-            NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
-            [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
-            return 0;
+            return bc_close_captured_window_and_mission_control();
         }
         if ([cmd isEqualToString:@"kill process cpu"]) {
             NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Utilities/Activity Monitor.app"];
@@ -1121,6 +1202,14 @@ void bc_ui_shutdown(void) {
     if (g_event_handler != NULL) {
         RemoveEventHandler(g_event_handler);
         g_event_handler = NULL;
+    }
+    if (g_sigterm_src != nil) {
+        dispatch_source_cancel(g_sigterm_src);
+        g_sigterm_src = nil;
+    }
+    if (g_sigint_src != nil) {
+        dispatch_source_cancel(g_sigint_src);
+        g_sigint_src = nil;
     }
     g_initialized = 0;
 }

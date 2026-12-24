@@ -1112,19 +1112,22 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 let act_id = index.entries[entry_idx].id.clone()
                 let act_target = index.entries[entry_idx].target.clone()
                 MacUI.hide()
-                let act_ts = wall_secs()
-                if !frec_path.is_empty() {
+                let act_rc: i32 = if act_kind == 0u8 {
+                    MacUI.open_app(act_target)
+                } else if act_kind == 1u8 {
+                    MacUI.run_window_cmd(act_target)
+                } else {
+                    -1
+                }
+                if act_rc == 0 && !frec_path.is_empty() {
+                    let act_ts = wall_secs()
                     if (try record_frecency(frec_path, act_id, act_ts)).is_ok() {
-                        if (try load_ui_index(home, frec_path, allow_missing, act_ts)).ok() is .Some(fresh) {
-                            index = fresh
-                            last_refresh_ts = act_ts
+                        if (try load_frecency_table(frec_path, true)).ok() is .Some(tbl) {
+                            if tbl.lookup(act_id) is .Some(st) {
+                                index.entries[entry_idx].frecency_boost = frecency_boost(st.count, st.last_ts, act_ts)
+                            }
                         }
                     }
-                }
-                if act_kind == 0u8 {
-                    let _ = MacUI.open_app(act_target)
-                } else if act_kind == 1u8 {
-                    let _ = MacUI.run_window_cmd(act_target)
                 }
             }
         }
@@ -1148,10 +1151,9 @@ priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.
 }
 
 pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
-    if args.is_empty() || (args.len() == 1u64 && args[0].starts_with("-psn_")) {
-        if MacUI.is_app_bundle() != 0u32 {
-            return run_ui(home, default_frecency_path(home), true, true)
-        }
+    let is_bundle = MacUI.is_app_bundle() != 0u32
+    if is_bundle && (args.is_empty() || (args.len() == 1u64 && args[0].starts_with("-psn_"))) {
+        return run_ui(home, default_frecency_path(home), true, true)
     }
     let has_ui = false
     let ui_background = false
@@ -1178,7 +1180,7 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         if flag == "--help" || flag == "-h" {
             let _ = try { std.sys.Stdio.write_out(usage_text())? } catch { std.sys.IoError { .. } => return 1u8 }
             return 0u8
-        } else if flag.starts_with("-psn_") {
+        } else if is_bundle && flag.starts_with("-psn_") {
             i += 1
         } else if flag == "--ui" {
             if has_ui { std.sys.Stdio.eprintln("Duplicate --ui"); return 2u8 }
