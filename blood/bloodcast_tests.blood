@@ -176,4 +176,9 @@ test "query_index handles mixed case whitespace normalization acronym frecency a
 
     query_index(index, "btt", 0, 3u8, mut m, mut norm, mut spans, mut top)
     assert top.len() == 0u64
+
+    top_default_entries(index, 2u64, mut top)
+    assert top.len() == 2u64
+    assert index.entries[top[0].idx].name == "Google Chrome"
+    assert index.entries[top[1].idx].name == "BetterTouchTool"
 }

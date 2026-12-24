@@ -6,3 +6,6 @@ blood/bloodcast
 blood/bloodcast-*
 rust-baseline/target/
 .claude/hillclimb/bloodcast/*/
+dist/
+BloodCast.app/
+*.zip

@@ -38,6 +38,27 @@ pub struct Span {
     end: u64,
 }
 
+@repr(C)
+@derive(Copy)
+pub struct UiEvent {
+    kind: u32,
+    query_len: u32,
+    row_index: u32,
+}
+
+extern service MacUI {
+    fn is_app_bundle() -> u32 = "bc_is_app_bundle";
+    fn init(open_immediately: u32) -> i32 = "bc_ui_init";
+    fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
+    fn clear_results() = "bc_ui_clear_results";
+    fn push_result(kind: u8, name: [u8], target: [u8], score: i64) = "bc_ui_push_result";
+    fn render_results(elapsed_ns: u64, total_items: u64, is_search: u32) = "bc_ui_render_results";
+    fn hide() = "bc_ui_hide";
+    fn open_app(path: [u8]) -> i32 = "bc_ui_open_app";
+    fn run_window_cmd(cmd: [u8]) -> i32 = "bc_ui_run_window_cmd";
+    fn shutdown() = "bc_ui_shutdown";
+}
+
 priv struct JsonStr {
     value: str,
     next: u64,
@@ -941,7 +962,176 @@ priv fn default_frecency_path(home: str) -> str {
 }
 
 priv fn usage_text() -> str {
-    "Usage:\n  bloodcast (--live | --corpus PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
+    "Usage:\n  bloodcast --ui [--background] [--frecency PATH]\n  bloodcast (--live | --corpus PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
+}
+
+priv fn default_entry_better(entries: Vec<Entry>, a: Hit, b: Hit) -> bool {
+    if a.score != b.score {
+        return a.score > b.score
+    }
+    let ea = entries[a.idx]
+    let eb = entries[b.idx]
+    if ea.kind != eb.kind {
+        return ea.kind < eb.kind
+    }
+    if ea.name != eb.name {
+        return str_lt(ea.name, eb.name)
+    }
+    if ea.target != eb.target {
+        return str_lt(ea.target, eb.target)
+    }
+    str_lt(ea.id, eb.id)
+}
+
+pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
+    top.clear()
+    if limit == 0u64 {
+        return
+    }
+    let i: u64 = 0
+    let n = index.entries.len()
+    while i < n {
+        let e = index.entries[i]
+        let hit = Hit { score: e.frecency_boost, idx: i, name_len: e.name.len() }
+        let cur_n = top.len()
+        if cur_n < limit || default_entry_better(index.entries, hit, top[cur_n - 1u64]) {
+            if cur_n < limit {
+                top.push(hit)
+            } else {
+                top[limit - 1u64] = hit
+            }
+            let pos = top.len() - 1u64
+            while pos > 0u64 {
+                let prev = top[pos - 1u64]
+                let cur = top[pos]
+                if default_entry_better(index.entries, cur, prev) {
+                    top[pos - 1u64] = cur
+                    top[pos] = prev
+                    pos -= 1u64
+                } else {
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn push_ui_hits(index: Index, top: Vec<Hit>, elapsed_ns: u64, is_search: u32) needs { MacUI } {
+    MacUI.clear_results()
+    let i: u64 = 0
+    while i < top.len() {
+        let h = top[i]
+        let e = index.entries[h.idx]
+        MacUI.push_result(e.kind, e.name, e.target, h.score)
+        i += 1
+    }
+    MacUI.render_results(elapsed_ns, index.entries.len(), is_search)
+}
+
+priv fn load_ui_index(home: str, frec_path: str, allow_missing: bool, now_ts: u64) -> Index needs { std.sys.Fs } fails { FrecencyError } {
+    let table = load_frecency_table(frec_path, allow_missing)?
+    let boosts = frecency_boost_map(table, now_ts)
+    load_live_index(home, boosts)
+}
+
+priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
+    let now_ts = wall_secs()
+    let index = try {
+        load_ui_index(home, frec_path, allow_missing, now_ts)?
+    } catch {
+        FrecencyError.Io { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2u8
+        }
+        FrecencyError.Invalid { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2u8
+        }
+    }
+    let last_refresh_ts = now_ts
+    let init_rc = MacUI.init(if open_immediately { 1u32 } else { 0u32 })
+    if init_rc != 0 {
+        std.sys.Stdio.eprintln("bloodcast: failed to initialize macOS UI (status=${init_rc})")
+        return 1u8
+    }
+
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let norm = std.bytes.Bytes.with_capacity(64)
+    let spans = Vec.with_capacity<Span>(8)
+    let top = Vec.with_capacity<Hit>(16)
+    let qbuf = Vec.filled<u8>(512u64, 0u8)
+
+    top_default_entries(index, 8u64, mut top)
+    push_ui_hits(index, top, 0u64, 0u32)
+
+    while true {
+        let ev = UiEvent { kind: 0u32, query_len: 0u32, row_index: 0u32 }
+        let wrc = MacUI.wait_event(mut qbuf.view_of_mut(), mut ev)
+        if wrc != 0 || ev.kind == 0u32 {
+            break
+        }
+        let qlen = ev.query_len.to_u64()
+        let qstr = if qlen > 0u64 && qlen <= qbuf.len() {
+            std.text.from_utf8_lossy(qbuf.view_of()[0u64..qlen])
+        } else {
+            ""
+        }
+        if ev.kind == 3u32 || ev.kind == 4u32 {
+            let cur_ts = wall_secs()
+            if ev.kind == 3u32 || cur_ts >= last_refresh_ts + 30u64 {
+                if (try load_ui_index(home, frec_path, allow_missing, cur_ts)).ok() is .Some(fresh) {
+                    index = fresh
+                    last_refresh_ts = cur_ts
+                }
+            }
+            if qstr.is_empty() {
+                top_default_entries(index, 8u64, mut top)
+                push_ui_hits(index, top, 0u64, 0u32)
+            } else {
+                let t0 = std.sys.Clock.now()
+                query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
+                let t1 = std.sys.Clock.now()
+                push_ui_hits(index, top, t1 - t0, 1u32)
+            }
+        } else if ev.kind == 1u32 {
+            if qstr.is_empty() {
+                top_default_entries(index, 8u64, mut top)
+                push_ui_hits(index, top, 0u64, 0u32)
+            } else {
+                let t0 = std.sys.Clock.now()
+                query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
+                let t1 = std.sys.Clock.now()
+                push_ui_hits(index, top, t1 - t0, 1u32)
+            }
+        } else if ev.kind == 2u32 {
+            let ridx = ev.row_index.to_u64()
+            if ridx < top.len() {
+                let entry_idx = top[ridx].idx
+                let act_kind = index.entries[entry_idx].kind
+                let act_id = index.entries[entry_idx].id.clone()
+                let act_target = index.entries[entry_idx].target.clone()
+                MacUI.hide()
+                let act_ts = wall_secs()
+                if !frec_path.is_empty() {
+                    if (try record_frecency(frec_path, act_id, act_ts)).is_ok() {
+                        if (try load_ui_index(home, frec_path, allow_missing, act_ts)).ok() is .Some(fresh) {
+                            index = fresh
+                            last_refresh_ts = act_ts
+                        }
+                    }
+                }
+                if act_kind == 0u8 {
+                    let _ = MacUI.open_app(act_target)
+                } else if act_kind == 1u8 {
+                    let _ = MacUI.run_window_cmd(act_target)
+                }
+            }
+        }
+    }
+
+    MacUI.shutdown()
+    0u8
 }
 
 priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.sys.Stdio } fails { std.Malformed } {
@@ -957,7 +1147,14 @@ priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.
     val.clone()
 }
 
-pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
+    if args.is_empty() || (args.len() == 1u64 && args[0].starts_with("-psn_")) {
+        if MacUI.is_app_bundle() != 0u32 {
+            return run_ui(home, default_frecency_path(home), true, true)
+        }
+    }
+    let has_ui = false
+    let ui_background = false
     let has_corpus = false
     let corpus_path = ""
     let has_frec = false
@@ -981,6 +1178,16 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         if flag == "--help" || flag == "-h" {
             let _ = try { std.sys.Stdio.write_out(usage_text())? } catch { std.sys.IoError { .. } => return 1u8 }
             return 0u8
+        } else if flag.starts_with("-psn_") {
+            i += 1
+        } else if flag == "--ui" {
+            if has_ui { std.sys.Stdio.eprintln("Duplicate --ui"); return 2u8 }
+            has_ui = true
+            i += 1
+        } else if flag == "--background" {
+            if ui_background { std.sys.Stdio.eprintln("Duplicate --background"); return 2u8 }
+            ui_background = true
+            i += 1
         } else if flag == "--live" {
             if live_mode { std.sys.Stdio.eprintln("Duplicate --live"); return 2u8 }
             live_mode = true
@@ -1073,6 +1280,23 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             std.sys.Stdio.eprintln("Unknown argument: ${flag}")
             return 2u8
         }
+    }
+
+    if ui_background && !has_ui {
+        std.sys.Stdio.eprintln("--background requires --ui")
+        return 2u8
+    }
+    if has_ui {
+        if live_mode || has_corpus || has_query || has_queries || has_record || has_mode || has_iters || has_now {
+            std.sys.Stdio.eprintln("--ui cannot be combined with CLI search or record flags")
+            return 2u8
+        }
+        if has_frec && frec_path.is_empty() {
+            std.sys.Stdio.eprintln("Empty --frecency path")
+            return 2u8
+        }
+        let target_frec = if has_frec { frec_path.clone() } else { default_frecency_path(home) }
+        return run_ui(home, target_frec, !has_frec, !ui_background)
     }
 
     let now_ts = now_override ?? wall_secs()
@@ -1252,7 +1476,7 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, MacUI } {
         let args = std.os.args()
         let home = std.sys.Env.var("HOME") ?? ""
         run(args, home)

@@ -137,6 +137,9 @@ def main():
             assert len(res) == 3, f"Unicode separator roundtrip failed for {b.name}"
 
         bad_cli = [
+            ["--background"],
+            ["--ui", "--ui"],
+            ["--ui", "--query", "chrome"],
             ["--corpus", str(ROOT / "eval/corpus.tsv"), "--query", "--now"],
             ["--corpus", str(ROOT / "eval/corpus.tsv"), "--query", "a", "--query", "b"],
             ["--corpus", str(ROOT / "eval/corpus.tsv"), "--mode", "v0", "--mode", "v3", "--query", "a"],
