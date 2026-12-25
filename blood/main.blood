@@ -163,6 +163,17 @@ pub struct FileIndex {
     is_dir: Vec<u8>,
     mtime: Vec<u64>,
     recent_top: Vec<u32>,
+    words: u64,
+    char_bits: Vec<u64>,
+    char_freq: Vec<u32>,
+    pref2_off: Vec<u32>,
+    pref2_idx: Vec<u32>,
+    init2_off: Vec<u32>,
+    init2_idx: Vec<u32>,
+    dir_nodes: Vec<u32>,
+    dir_slot: Vec<u32>,
+    child_off: Vec<u32>,
+    child_idx: Vec<u32>,
 }
 
 @derive(Copy)
@@ -2983,6 +2994,17 @@ pub fn empty_file_index() -> FileIndex {
         is_dir: Vec.new<u8>(),
         mtime: Vec.new<u64>(),
         recent_top: Vec.new<u32>(),
+        words: 0u64,
+        char_bits: Vec.new<u64>(),
+        char_freq: Vec.filled<u32>(36u64, 0u32),
+        pref2_off: Vec.filled<u32>(1333u64, 0u32),
+        pref2_idx: Vec.new<u32>(),
+        init2_off: Vec.filled<u32>(1297u64, 0u32),
+        init2_idx: Vec.new<u32>(),
+        dir_nodes: Vec.new<u32>(),
+        dir_slot: Vec.new<u32>(),
+        child_off: Vec.filled<u32>(1u64, 0u32),
+        child_idx: Vec.new<u32>(),
     }
 }
 
@@ -2994,6 +3016,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
     if count == 0u64 || count > 200000u64 || blob.len < 4u64 + count * 16u64 {
         return empty_file_index()
     }
+    let words = (count + 63u64) / 64u64
     let names_b = std.bytes.Bytes.with_capacity(blob.len)
     let name_start = Vec.with_capacity<u32>(count)
     let name_len = Vec.with_capacity<u16>(count)
@@ -3004,6 +3027,13 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
     let is_dir = Vec.with_capacity<u8>(count)
     let mtime = Vec.with_capacity<u64>(count)
     let recent_top = Vec.with_capacity<u32>(32u64)
+    let char_bits = Vec.filled<u64>(36u64 * words, 0u64)
+    let char_freq = Vec.filled<u32>(36u64, 0u32)
+    let pref2_cnt = Vec.filled<u32>(1332u64, 0u32)
+    let init2_cnt = Vec.filled<u32>(1296u64, 0u32)
+    let child_cnt = Vec.filled<u32>(count, 0u32)
+    let init2_key = Vec.filled<u16>(count, 0xFFFFu16)
+    let init_tmp = Vec.with_capacity<u8>(16u64)
 
     let pos: u64 = 4u64
     let i: u64 = 0u64
@@ -3025,21 +3055,74 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
             return empty_file_index()
         }
         let nslice = blob[pos..pos + nlen_u64]
-        if has_control_bytes(nslice) {
-            return empty_file_index()
-        }
         if par == 0xFFFFFFFFu32 && nslice[0] != 47u8 {
             return empty_file_index()
         }
+
+        let w = i >> 6u64
+        let bit = 1u64 << (i & 63u64)
+        let emask: u32 = 0u32
+        let seen_b: u64 = 0u64
+        let ci: u64 = 0u64
+        while ci < nlen_u64 {
+            let ch = nslice[ci]
+            if ch < 32u8 || ch == 127u8 {
+                return empty_file_index()
+            }
+            let b: u64 = 36u64
+            let step: u64 = 1u64
+            if ch < 128u8 {
+                emask |= char_bit(ch)
+                b = alnum_bucket(ch)
+            } else {
+                emask = 0xFFFFFFFFu32
+                if ch == 0xC5u8 && ci + 1u64 < nlen_u64 && nslice[ci + 1u64] == 0xBFu8 {
+                    b = 18u64
+                    step = 2u64
+                } else if ch == 0xE2u8 && ci + 2u64 < nlen_u64 && nslice[ci + 1u64] == 0x84u8 && nslice[ci + 2u64] == 0xAAu8 {
+                    b = 10u64
+                    step = 3u64
+                }
+            }
+            if b < 36u64 && par != 0xFFFFFFFFu32 {
+                let bbit = 1u64 << b
+                if (seen_b & bbit) == 0u64 {
+                    seen_b |= bbit
+                    char_bits[b * words + w] |= bit
+                    char_freq[b] += 1u32
+                }
+            }
+            ci += step
+        }
+
         let ns = names_b.len().to_u32()
         names_b.push_bytes(nslice)
         pos += nlen_u64
 
-        let emask = compute_entry_mask_bytes(nslice)
         let pmask = if par != 0xFFFFFFFFu32 {
+            child_cnt[par.to_u64()] += 1u32
             path_masks[par.to_u64()] | emask
         } else {
             emask
+        }
+
+        if par != 0xFFFFFFFFu32 {
+            let pb0 = alnum_bucket(nslice[0])
+            if pb0 < 36u64 {
+                let pb1 = if nlen_u64 >= 2u64 { alnum_bucket(nslice[1]) } else { 36u64 }
+                pref2_cnt[pb0 * 37u64 + pb1] += 1u32
+            }
+            init_tmp.clear()
+            extract_initials_into(nslice, mut init_tmp)
+            if init_tmp.len() >= 2u64 {
+                let ib0 = alnum_bucket(init_tmp[0])
+                let ib1 = alnum_bucket(init_tmp[1])
+                if ib0 < 36u64 && ib1 < 36u64 {
+                    let ik = ib0 * 36u64 + ib1
+                    init2_cnt[ik] += 1u32
+                    init2_key[i] = ik.to_u16()
+                }
+            }
         }
 
         name_start.push(ns)
@@ -3081,8 +3164,104 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         names_b.push_byte(0u8)
         p += 1
     }
+    let names = std.bytes.Bytes.into_vec(move names_b)
+    let nv = names.view_of()
+
+    let pref2_off = Vec.filled<u32>(1333u64, 0u32)
+    let p_sum: u32 = 0u32
+    let pk: u64 = 0u64
+    while pk < 1332u64 {
+        pref2_off[pk] = p_sum
+        p_sum += pref2_cnt[pk]
+        pk += 1
+    }
+    pref2_off[1332u64] = p_sum
+    let pref2_idx = Vec.filled<u32>(p_sum.to_u64(), 0u32)
+    let pref2_cur = Vec.filled<u32>(1332u64, 0u32)
+    let pk2: u64 = 0u64
+    while pk2 < 1332u64 {
+        pref2_cur[pk2] = pref2_off[pk2]
+        pk2 += 1
+    }
+
+    let init2_off = Vec.filled<u32>(1297u64, 0u32)
+    let i_sum: u32 = 0u32
+    let ik: u64 = 0u64
+    while ik < 1296u64 {
+        init2_off[ik] = i_sum
+        i_sum += init2_cnt[ik]
+        ik += 1
+    }
+    init2_off[1296u64] = i_sum
+    let init2_idx = Vec.filled<u32>(i_sum.to_u64(), 0u32)
+    let init2_cur = Vec.filled<u32>(1296u64, 0u32)
+    let ik2: u64 = 0u64
+    while ik2 < 1296u64 {
+        init2_cur[ik2] = init2_off[ik2]
+        ik2 += 1
+    }
+
+    let child_off = Vec.filled<u32>(count + 1u64, 0u32)
+    let c_sum: u32 = 0u32
+    let d_cnt: u64 = 0u64
+    let dk: u64 = 0u64
+    while dk < count {
+        child_off[dk] = c_sum
+        let cc = child_cnt[dk]
+        c_sum += cc
+        if cc > 0u32 {
+            d_cnt += 1
+        }
+        dk += 1
+    }
+    child_off[count] = c_sum
+    let child_idx = Vec.filled<u32>(c_sum.to_u64(), 0u32)
+    let child_cur = Vec.filled<u32>(count, 0u32)
+    let dir_nodes = Vec.with_capacity<u32>(d_cnt)
+    let dir_slot = Vec.filled<u32>(count, 0xFFFFFFFFu32)
+    let dk2: u64 = 0u64
+    while dk2 < count {
+        child_cur[dk2] = child_off[dk2]
+        if child_cnt[dk2] > 0u32 {
+            dir_slot[dk2] = dir_nodes.len().to_u32()
+            dir_nodes.push(dk2.to_u32())
+        }
+        dk2 += 1
+    }
+
+    let fi_i: u64 = 0u64
+    while fi_i < count {
+        let par = parent[fi_i]
+        if par != 0xFFFFFFFFu32 {
+            let iu = fi_i.to_u32()
+            let pu = par.to_u64()
+            let cpos = child_cur[pu].to_u64()
+            child_idx[cpos] = iu
+            child_cur[pu] += 1u32
+
+            let ns = name_start[fi_i].to_u64()
+            let nl = name_len[fi_i].to_u64()
+            let pb0 = alnum_bucket(nv[ns])
+            if pb0 < 36u64 {
+                let pb1 = if nl >= 2u64 { alnum_bucket(nv[ns + 1u64]) } else { 36u64 }
+                let bk = pb0 * 37u64 + pb1
+                let ppos = pref2_cur[bk].to_u64()
+                pref2_idx[ppos] = iu
+                pref2_cur[bk] += 1u32
+            }
+            let ikv = init2_key[fi_i]
+            if ikv != 0xFFFFu16 {
+                let iku = ikv.to_u64()
+                let ipos = init2_cur[iku].to_u64()
+                init2_idx[ipos] = iu
+                init2_cur[iku] += 1u32
+            }
+        }
+        fi_i += 1
+    }
+
     FileIndex {
-        names: std.bytes.Bytes.into_vec(move names_b),
+        names: names,
         name_start: name_start,
         name_len: name_len,
         parent: parent,
@@ -3092,16 +3271,27 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         is_dir: is_dir,
         mtime: mtime,
         recent_top: recent_top,
+        words: words,
+        char_bits: char_bits,
+        char_freq: char_freq,
+        pref2_off: pref2_off,
+        pref2_idx: pref2_idx,
+        init2_off: init2_off,
+        init2_idx: init2_idx,
+        dir_nodes: dir_nodes,
+        dir_slot: dir_slot,
+        child_off: child_off,
+        child_idx: child_idx,
     }
 }
 
-pub fn reconstruct_file_path(fi: FileIndex, idx: u32, mut out: std.bytes.Bytes) {
+priv fn reconstruct_file_path_into(fi: FileIndex, idx: u32, mut chain: Vec<u32>, mut out: std.bytes.Bytes) {
     out.clear()
+    chain.clear()
     let total = fi.name_start.len()
     if idx.to_u64() >= total {
         return
     }
-    let chain = Vec.with_capacity<u32>(16u64)
     let cur = idx
     let hops: u64 = 0u64
     while hops < 16u64 {
@@ -3125,6 +3315,11 @@ pub fn reconstruct_file_path(fi: FileIndex, idx: u32, mut out: std.bytes.Bytes) 
         }
         out.push_bytes(nv[ns..ns + nl])
     }
+}
+
+pub fn reconstruct_file_path(fi: FileIndex, idx: u32, mut out: std.bytes.Bytes) {
+    let chain = Vec.with_capacity<u32>(16u64)
+    reconstruct_file_path_into(fi, idx, mut chain, mut out)
 }
 
 priv fn file_cand_better(a: FileCand, b: FileCand) -> bool {
@@ -3386,7 +3581,11 @@ priv fn eval_file_struct_bonus(qb: [u8], single_term: bool, name: [u8], mut init
     if starts_with_ci_bytes(name, qb) {
         return if name.len == qb.len { 440 } else { 260 }
     }
-    if single_term && qb.len >= 2u64 {
+    if single_term && qb.len >= 2u64 && name.len > 0u64 {
+        let nb0 = alnum_bucket(name[0])
+        if nb0 < 36u64 && nb0 != alnum_bucket(qb[0]) {
+            return 0
+        }
         init_scratch.clear()
         extract_initials_into(name, mut init_scratch)
         if qb.len <= init_scratch.len() {
@@ -3443,6 +3642,46 @@ priv fn push_recent_from_fi(
     }
 }
 
+priv fn alnum_mask_of(xs: [u8]) -> u64 {
+    let mask: u64 = 0u64
+    let i: u64 = 0u64
+    while i < xs.len {
+        let b = alnum_bucket(xs[i])
+        if b < 36u64 {
+            mask |= 1u64 << b
+        }
+        i += 1
+    }
+    mask
+}
+
+@inline
+priv fn intersect_file_word(
+    w: u64,
+    words: u64,
+    count: u64,
+    char_bits: [u64],
+    r1: u64,
+    r2: u64,
+    r1_off: u64,
+    r2_off: u64,
+    rest_mask: u64,
+) -> u64 {
+    let bits = if r1 < 36u64 {
+        let b0 = char_bits[r1_off + w]
+        if r2 < 36u64 { b0 & char_bits[r2_off + w] } else { b0 }
+    } else {
+        full_word_mask(w, count)
+    }
+    let cm = rest_mask
+    while cm != 0u64 && bits != 0u64 {
+        let b = cm.trailing_zeros()
+        cm &= cm - 1u64
+        bits &= char_bits[b * words + w]
+    }
+    bits
+}
+
 priv fn search_one_file_index(
     fi: FileIndex,
     boosts: BoostLookup,
@@ -3462,9 +3701,14 @@ priv fn search_one_file_index(
     let nv = fi.names.view_of()
     let masks = fi.masks.view_of()
     let pmasks = fi.path_masks.view_of()
+    let char_bits = fi.char_bits.view_of()
+    let char_freq = fi.char_freq.view_of()
+    let words = fi.words
     let norm = std.bytes.Bytes.with_capacity(64u64)
     let spans = Vec.with_capacity<Span>(8u64)
-    let cands = Vec.with_capacity<FileCand>(24u64)
+    let cand_cap = limit
+    let cands = Vec.with_capacity<FileCand>(cand_cap)
+    let chain_buf = Vec.with_capacity<u32>(16u64)
 
     if last_slash != 0xFFFFFFFFFFFFFFFFu64 {
         let dir_part = trimmed[0u64..last_slash]
@@ -3481,53 +3725,117 @@ priv fn search_one_file_index(
         let d_mask = if !dir_spans.is_empty() { compute_mask(dqb) } else { 0u32 }
         let l_mask = if !spans.is_empty() { compute_mask(lqb) } else { 0u32 }
         let l_single = spans.len() == 1u64
-        let i: u64 = 0u64
-        while i < n {
-            let par = fi.parent[i]
-            if par == 0xFFFFFFFFu32 {
-                i += 1
-                continue
-            }
-            if l_mask != 0u32 && (masks[i] & l_mask) != l_mask {
-                i += 1
-                continue
-            }
-            if d_mask != 0u32 && par.to_u64() < n && (pmasks[par.to_u64()] & d_mask) != d_mask {
-                i += 1
-                continue
-            }
-            let ns = fi.name_start[i].to_u64()
-            let nl = fi.name_len[i].to_u64()
-            let l_sc: i64 = 0
-            if !spans.is_empty() {
-                if score_terms_window(mut m, lqb, spans.view_of(), nv, ns, nl) is .Some(sc) {
-                    l_sc = sc + eval_file_struct_bonus(lqb, l_single, nv[ns..ns + nl], mut init_scratch)
-                } else {
-                    i += 1
+        let spans_v = spans.view_of()
+        let l_max_fuzzy: i64 = 0
+        let lti: u64 = 0u64
+        while lti < spans.len() {
+            let sp = spans[lti]
+            l_max_fuzzy += 4 + 28 * (sp.end - sp.start).to_i64()
+            lti += 1
+        }
+        let l_ascii = is_ascii_bytes(lqb)
+        if !dir_spans.is_empty() {
+            let dir_nodes = fi.dir_nodes.view_of()
+            let dir_slot = fi.dir_slot.view_of()
+            let child_off = fi.child_off.view_of()
+            let child_idx = fi.child_idx.view_of()
+            let dir_sc = Vec.filled<i64>(dir_nodes.len, -1000000000)
+            let di: u64 = 0u64
+            while di < dir_nodes.len {
+                let d_u32 = dir_nodes[di]
+                let d = d_u32.to_u64()
+                if (pmasks[d] & d_mask) != d_mask {
+                    di += 1
                     continue
                 }
-            }
-            let d_sc: i64 = 0
-            if !dir_spans.is_empty() {
-                reconstruct_file_path(fi, i.to_u32(), mut path_buf)
-                let pbytes = path_buf.view_of()
-                let parent_slice = if pbytes.len > nl + 1u64 {
-                    pbytes[0u64..pbytes.len - nl - 1u64]
-                } else if pbytes.len > 0u64 && pbytes[0] == 47u8 {
-                    pbytes[0u64..1u64]
-                } else {
-                    pbytes[0u64..0u64]
+                let par = fi.parent[d]
+                let d_sc: i64 = -1000000000
+                if par != 0xFFFFFFFFu32 {
+                    let ps_u = dir_slot[par.to_u64()]
+                    if ps_u != 0xFFFFFFFFu32 && dir_sc[ps_u.to_u64()] > -1000000000 && (masks[d] & d_mask) != d_mask {
+                        d_sc = dir_sc[ps_u.to_u64()]
+                    }
                 }
-                if score_terms_folded(mut m, dqb, dir_spans, parent_slice) is .Some(sc) {
-                    d_sc = sc
-                } else {
-                    i += 1
-                    continue
+                if d_sc <= -1000000000 {
+                    reconstruct_file_path_into(fi, d_u32, mut chain_buf, mut path_buf)
+                    if score_terms_folded(mut m, dqb, dir_spans, path_buf.view_of()) is .Some(sc) {
+                        d_sc = sc
+                    }
                 }
+                if d_sc > -1000000000 {
+                    dir_sc[di] = d_sc
+                    let d_ub = d_sc + l_max_fuzzy + 449 - (fi.depth[d].to_i64() + 1) * 6
+                    if l_ascii && cands.len() == cand_cap && d_ub < cands[cand_cap - 1u64].score {
+                        di += 1
+                        continue
+                    }
+                    let cs = child_off[d].to_u64()
+                    let ce = child_off[d + 1u64].to_u64()
+                    let ci = cs
+                    while ci < ce {
+                        let idx = child_idx[ci].to_u64()
+                        if l_mask != 0u32 && (masks[idx] & l_mask) != l_mask {
+                            ci += 1
+                            continue
+                        }
+                        let l_sc: i64 = 0
+                        if !spans.is_empty() {
+                            let ns = fi.name_start[idx].to_u64()
+                            let nl = fi.name_len[idx].to_u64()
+                            if l_ascii && cands.len() == cand_cap {
+                                let sb_pre = eval_file_struct_bonus(lqb, l_single, nv[ns..ns + nl], mut init_scratch)
+                                let item_ub = d_sc + l_max_fuzzy + sb_pre - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                                if item_ub < cands[cand_cap - 1u64].score {
+                                    ci += 1
+                                    continue
+                                }
+                                if score_terms_window(mut m, lqb, spans_v, nv, ns, nl) is .Some(sc) {
+                                    l_sc = sc + sb_pre
+                                } else {
+                                    ci += 1
+                                    continue
+                                }
+                            } else if score_terms_window(mut m, lqb, spans_v, nv, ns, nl) is .Some(sc) {
+                                l_sc = sc + eval_file_struct_bonus(lqb, l_single, nv[ns..ns + nl], mut init_scratch)
+                            } else {
+                                ci += 1
+                                continue
+                            }
+                        }
+                        let total_sc = l_sc + d_sc - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                        insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                        ci += 1
+                    }
+                }
+                di += 1
             }
-            let total_sc = l_sc + d_sc - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-            insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
-            i += 1
+        } else {
+            let am = alnum_mask_of(lqb)
+            let (r1, r2) = pick_rarest_two(am, char_freq)
+            let rest = am & ~(if r1 < 36u64 { 1u64 << r1 } else { 0u64 }) & ~(if r2 < 36u64 { 1u64 << r2 } else { 0u64 })
+            let r1_off = r1 * words
+            let r2_off = r2 * words
+            let w: u64 = 0u64
+            while w < words {
+                let bits = intersect_file_word(w, words, n, char_bits, r1, r2, r1_off, r2_off, rest)
+                let base_idx = w << 6u64
+                while bits != 0u64 {
+                    let off = bits.trailing_zeros()
+                    bits &= bits - 1u64
+                    let idx = base_idx + off
+                    if fi.parent[idx] == 0xFFFFFFFFu32 || (masks[idx] & l_mask) != l_mask {
+                        continue
+                    }
+                    let ns = fi.name_start[idx].to_u64()
+                    let nl = fi.name_len[idx].to_u64()
+                    if score_terms_window(mut m, lqb, spans_v, nv, ns, nl) is .Some(sc) {
+                        let sb = eval_file_struct_bonus(lqb, l_single, nv[ns..ns + nl], mut init_scratch)
+                        let total_sc = sc + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                        insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                    }
+                }
+                w += 1
+            }
         }
     } else {
         normalize_query(trimmed, mut norm, mut spans)
@@ -3538,56 +3846,266 @@ priv fn search_one_file_index(
         let q_mask = compute_mask(qb)
         let spans_v = spans.view_of()
         let single_term = spans.len() == 1u64
+        let query_is_ascii = is_ascii_bytes(qb)
         if single_term {
-            let i: u64 = 0u64
-            while i < n {
-                if fi.parent[i] == 0xFFFFFFFFu32 || (masks[i] & q_mask) != q_mask {
-                    i += 1
-                    continue
+            let max_fuzzy: i64 = 4 + 28 * qb.len.to_i64()
+            let nobonus_ub: i64 = max_fuzzy + 9
+            let csr_done = false
+            if query_is_ascii && qb.len == 1u64 {
+                let b0 = alnum_bucket(qb[0])
+                if b0 < 36u64 {
+                    let ps = fi.pref2_off[b0 * 37u64].to_u64()
+                    let pe = fi.pref2_off[(b0 + 1u64) * 37u64].to_u64()
+                    let pidx = fi.pref2_idx.view_of()
+                    let pi = ps
+                    while pi < pe {
+                        let idx = pidx[pi].to_u64()
+                        let ns = fi.name_start[idx].to_u64()
+                        let nl = fi.name_len[idx].to_u64()
+                        let sb: i64 = if nl == 1u64 { 440 } else { 260 }
+                        let sc: i64 = if nv[ns] == qb[0] { 32 } else { 31 }
+                        let total_sc = sc + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                        insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                        pi += 1
+                    }
+                    csr_done = true
                 }
-                let ns = fi.name_start[i].to_u64()
-                let nl = fi.name_len[i].to_u64()
-                if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
-                    let sb = eval_file_struct_bonus(qb, true, nv[ns..ns + nl], mut init_scratch)
-                    let total_sc = sc + sb - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-                    insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
+            } else if query_is_ascii && qb.len >= 2u64 {
+                let b0 = alnum_bucket(qb[0])
+                let b1 = alnum_bucket(qb[1])
+                if b0 < 36u64 && b1 < 36u64 {
+                    let p2 = b0 * 37u64 + b1
+                    let ps = fi.pref2_off[p2].to_u64()
+                    let pe = fi.pref2_off[p2 + 1u64].to_u64()
+                    let pidx = fi.pref2_idx.view_of()
+                    let pi = ps
+                    while pi < pe {
+                        let idx = pidx[pi].to_u64()
+                        let nl = fi.name_len[idx].to_u64()
+                        if nl >= qb.len {
+                            let ns = fi.name_start[idx].to_u64()
+                            let hay = nv[ns..ns + nl]
+                            if starts_with_ci_bytes(hay, qb) {
+                                let sb: i64 = if nl == qb.len { 440 } else { 260 }
+                                if cands.len() < cand_cap || (sb + nobonus_ub) >= cands[cand_cap - 1u64].score {
+                                    if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
+                                        let total_sc = sc + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                                        insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                                    }
+                                }
+                            }
+                        }
+                        pi += 1
+                    }
+                    let i2 = b0 * 36u64 + b1
+                    let is_s = fi.init2_off[i2].to_u64()
+                    let is_e = fi.init2_off[i2 + 1u64].to_u64()
+                    let iidx = fi.init2_idx.view_of()
+                    let ii = is_s
+                    while ii < is_e {
+                        let idx = iidx[ii].to_u64()
+                        let ns = fi.name_start[idx].to_u64()
+                        let nl = fi.name_len[idx].to_u64()
+                        let hay = nv[ns..ns + nl]
+                        if !starts_with_ci_bytes(hay, qb) {
+                            let sb = eval_file_struct_bonus(qb, true, hay, mut init_scratch)
+                            if sb > 0 && (cands.len() < cand_cap || (sb + nobonus_ub) >= cands[cand_cap - 1u64].score) {
+                                if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
+                                    let total_sc = sc + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                                    insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                                }
+                            }
+                        }
+                        ii += 1
+                    }
+                    csr_done = true
                 }
-                i += 1
+            }
+
+            if !(csr_done && cands.len() == cand_cap && cands[cand_cap - 1u64].score > nobonus_ub) {
+                let am = alnum_mask_of(qb)
+                let (r1, r2) = pick_rarest_two(am, char_freq)
+                let rest = am & ~(if r1 < 36u64 { 1u64 << r1 } else { 0u64 }) & ~(if r2 < 36u64 { 1u64 << r2 } else { 0u64 })
+                let r1_off = r1 * words
+                let r2_off = r2 * words
+                let w: u64 = 0u64
+                while w < words {
+                    let bits = intersect_file_word(w, words, n, char_bits, r1, r2, r1_off, r2_off, rest)
+                    let base_idx = w << 6u64
+                    while bits != 0u64 {
+                        let off = bits.trailing_zeros()
+                        bits &= bits - 1u64
+                        let idx = base_idx + off
+                        if fi.parent[idx] == 0xFFFFFFFFu32 || (masks[idx] & q_mask) != q_mask {
+                            continue
+                        }
+                        let ns = fi.name_start[idx].to_u64()
+                        let nl = fi.name_len[idx].to_u64()
+                        if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
+                            let sb = eval_file_struct_bonus(qb, true, nv[ns..ns + nl], mut init_scratch)
+                            if !(csr_done && sb != 0) {
+                                let total_sc = sc + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                                insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                            }
+                        }
+                    }
+                    w += 1
+                }
             }
         } else {
-            let sp_first = spans[0]
-            let sp_last = spans[spans.len() - 1u64]
-            let first_mask = compute_mask(qb[sp_first.start..sp_first.end])
-            let last_mask = compute_mask(qb[sp_last.start..sp_last.end])
-            let i: u64 = 0u64
-            while i < n {
-                if fi.parent[i] == 0xFFFFFFFFu32 || (pmasks[i] & q_mask) != q_mask {
-                    i += 1
-                    continue
-                }
-                let ns = fi.name_start[i].to_u64()
-                let nl = fi.name_len[i].to_u64()
-                let em = masks[i]
-                let matched = false
-                let total_sc: i64 = 0
-                if (em & q_mask) == q_mask {
+            let max_fuzzy_all: i64 = 0
+            let ti_m: u64 = 0u64
+            while ti_m < spans.len() {
+                let sp = spans[ti_m]
+                max_fuzzy_all += 4 + 28 * (sp.end - sp.start).to_i64()
+                ti_m += 1
+            }
+            let cross_ub: i64 = max_fuzzy_all + 9
+
+            let am_all = alnum_mask_of(qb)
+            let (ra1, ra2) = pick_rarest_two(am_all, char_freq)
+            let rest_all = am_all & ~(if ra1 < 36u64 { 1u64 << ra1 } else { 0u64 }) & ~(if ra2 < 36u64 { 1u64 << ra2 } else { 0u64 })
+            let ra1_off = ra1 * words
+            let ra2_off = ra2 * words
+            let w0: u64 = 0u64
+            while w0 < words {
+                let bits = intersect_file_word(w0, words, n, char_bits, ra1, ra2, ra1_off, ra2_off, rest_all)
+                let base_idx = w0 << 6u64
+                while bits != 0u64 {
+                    let off = bits.trailing_zeros()
+                    bits &= bits - 1u64
+                    let idx = base_idx + off
+                    if fi.parent[idx] == 0xFFFFFFFFu32 || (masks[idx] & q_mask) != q_mask {
+                        continue
+                    }
+                    let ns = fi.name_start[idx].to_u64()
+                    let nl = fi.name_len[idx].to_u64()
                     if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
                         let sb = eval_file_struct_bonus(qb, false, nv[ns..ns + nl], mut init_scratch)
-                        total_sc = sc + 80 + sb - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-                        matched = true
+                        let total_sc = sc + 80 + sb - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                        insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
                     }
                 }
-                if !matched && ((em & first_mask) == first_mask || (em & last_mask) == last_mask) {
-                    reconstruct_file_path(fi, i.to_u32(), mut path_buf)
-                    if score_terms_folded(mut m, qb, spans, path_buf.view_of()) is .Some(sc) {
-                        total_sc = sc - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-                        matched = true
+                w0 += 1
+            }
+
+            if !(query_is_ascii && cands.len() == cand_cap && cands[cand_cap - 1u64].score > cross_ub) {
+                let nt = if spans.len() > 8u64 { 8u64 } else { spans.len() }
+                let all_tbits: u8 = if nt == 8u64 { 0xFFu8 } else { ((1u64 << nt) - 1u64).to_u8() }
+                let tmasks = Vec.with_capacity<u32>(nt)
+                let ti_k: u64 = 0u64
+                while ti_k < nt {
+                    let sp = spans[ti_k]
+                    tmasks.push(compute_mask(qb[sp.start..sp.end]))
+                    ti_k += 1
+                }
+                let dir_nodes = fi.dir_nodes.view_of()
+                let dir_slot = fi.dir_slot.view_of()
+                let dir_terms = Vec.filled<u8>(dir_nodes.len, 0u8)
+                let di: u64 = 0u64
+                while di < dir_nodes.len {
+                    let d_u32 = dir_nodes[di]
+                    let d = d_u32.to_u64()
+                    let par = fi.parent[d]
+                    let dbits: u8 = if par != 0xFFFFFFFFu32 {
+                        let ps_u = dir_slot[par.to_u64()]
+                        if ps_u != 0xFFFFFFFFu32 { dir_terms[ps_u.to_u64()] } else { 0u8 }
+                    } else {
+                        0u8
                     }
+                    if dbits != all_tbits {
+                        let ns_d = fi.name_start[d].to_u64()
+                        let nl_d = fi.name_len[d].to_u64()
+                        let t: u64 = 0u64
+                        while t < nt {
+                            let tbit = (1u64 << t).to_u8()
+                            if (dbits & tbit) == 0u8 && (masks[d] & tmasks[t]) == tmasks[t] {
+                                let sp = spans[t]
+                                if score_one_window(mut m, qb[sp.start..sp.end], nv, ns_d, nl_d) is .Some(_) {
+                                    dbits |= tbit
+                                }
+                            }
+                            t += 1
+                        }
+                    }
+                    dir_terms[di] = dbits
+                    di += 1
                 }
-                if matched {
-                    insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
+
+                let sp_first = spans[0]
+                let sp_last = spans[spans.len() - 1u64]
+                let first_slice = qb[sp_first.start..sp_first.end]
+                let last_slice = qb[sp_last.start..sp_last.end]
+                let first_mask = compute_mask(first_slice)
+                let last_mask = compute_mask(last_slice)
+                let am_f = alnum_mask_of(first_slice)
+                let (rf1, rf2) = pick_rarest_two(am_f, char_freq)
+                let rest_f = am_f & ~(if rf1 < 36u64 { 1u64 << rf1 } else { 0u64 }) & ~(if rf2 < 36u64 { 1u64 << rf2 } else { 0u64 })
+                let rf1_off = rf1 * words
+                let rf2_off = rf2 * words
+                let am_l = alnum_mask_of(last_slice)
+                let (rl1, rl2) = pick_rarest_two(am_l, char_freq)
+                let rest_l = am_l & ~(if rl1 < 36u64 { 1u64 << rl1 } else { 0u64 }) & ~(if rl2 < 36u64 { 1u64 << rl2 } else { 0u64 })
+                let rl1_off = rl1 * words
+                let rl2_off = rl2 * words
+
+                let w: u64 = 0u64
+                while w < words {
+                    let bits = intersect_file_word(w, words, n, char_bits, rf1, rf2, rf1_off, rf2_off, rest_f)
+                        | intersect_file_word(w, words, n, char_bits, rl1, rl2, rl1_off, rl2_off, rest_l)
+                    let base_idx = w << 6u64
+                    while bits != 0u64 {
+                        let off = bits.trailing_zeros()
+                        bits &= bits - 1u64
+                        let idx = base_idx + off
+                        let par = fi.parent[idx]
+                        if par == 0xFFFFFFFFu32 || (pmasks[idx] & q_mask) != q_mask {
+                            continue
+                        }
+                        let em = masks[idx]
+                        if (em & first_mask) != first_mask && (em & last_mask) != last_mask {
+                            continue
+                        }
+                        let ps_u = dir_slot[par.to_u64()]
+                        let anc: u8 = if ps_u != 0xFFFFFFFFu32 { dir_terms[ps_u.to_u64()] } else { 0u8 }
+                        if anc == 0u8 {
+                            continue
+                        }
+                        let miss_ok = true
+                        let ns = fi.name_start[idx].to_u64()
+                        let nl = fi.name_len[idx].to_u64()
+                        let tm_i: u64 = 0u64
+                        while tm_i < nt {
+                            let tbit = (1u64 << tm_i).to_u8()
+                            if (anc & tbit) == 0u8 {
+                                if (em & tmasks[tm_i]) != tmasks[tm_i] {
+                                    miss_ok = false
+                                    break
+                                }
+                                let sp_m = spans[tm_i]
+                                if score_one_window(mut m, qb[sp_m.start..sp_m.end], nv, ns, nl) is .None {
+                                    miss_ok = false
+                                    break
+                                }
+                            }
+                            tm_i += 1
+                        }
+                        if !miss_ok {
+                            continue
+                        }
+                        if (em & q_mask) == q_mask {
+                            if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(_) {
+                                continue
+                            }
+                        }
+                        reconstruct_file_path_into(fi, idx.to_u32(), mut chain_buf, mut path_buf)
+                        if score_terms_folded(mut m, qb, spans, path_buf.view_of()) is .Some(sc) {
+                            let total_sc = sc - fi.depth[idx].to_i64() * 6 + (if fi.mtime[idx] > 0u64 { 15 } else { 0 })
+                            insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[idx], idx: idx.to_u32(), depth: fi.depth[idx], name_len: fi.name_len[idx] }, cand_cap)
+                        }
+                    }
+                    w += 1
                 }
-                i += 1
             }
         }
     }
@@ -3596,7 +4114,7 @@ priv fn search_one_file_index(
     while ci < cands.len() {
         let c = cands[ci]
         let iu = c.idx.to_u64()
-        reconstruct_file_path(fi, c.idx, mut path_buf)
+        reconstruct_file_path_into(fi, c.idx, mut chain_buf, mut path_buf)
         let pstr = std.text.from_utf8_lossy(path_buf.view_of())
         let ns = fi.name_start[iu].to_u64()
         let nl = fi.name_len[iu].to_u64()
