@@ -4,7 +4,7 @@ BloodCast is a macOS application launcher and search engine written in [Blood](h
 
 - The app window is a dark red-tinted `NSPanel` triggered by `Cmd+Space`, or `Option+Space` if Spotlight holds `Cmd+Space`. The stripped CLI and launcher executable links only `libSystem.B.dylib`, loading the Objective-C AppKit and file-walker bridge (`libbloodcast_ui.dylib`) via `dlopen` only in `--ui` mode.
 - App discovery reads `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, `/Applications/Utilities`, and `~/Applications` directly, without Spotlight (`mdfind`).
-- File search works without Spotlight. Typing `>` (or choosing `Search Files`) searches a background-indexed tree of your user folders (`~`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, `Projects`, `Developer`, `code`, and iCloud Drive) using `openat` with `O_NOFOLLOW_ANY` and Blood fuzzy scoring, including path-aware queries like `> downloads/pdf`. Typing `~/` or `/` browses any directory on disk live.
+- File search works without Spotlight. Typing `>` (or choosing `Search Files`) searches a background-indexed tree of your user folders (`~`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, `Projects`, `Developer`, `code`, and iCloud Drive) using `openat` with `O_NOFOLLOW_ANY` and Blood fuzzy scoring. Package bundles (`.app`, `.photoslibrary`, `.xcodeproj`, and similar directories) are indexed as single files instead of descended. The snapshot is saved atomically with `0600` permissions to `~/.local/state/bloodcast/files.bin` for instant startup, and opening the panel overlays a ~1 ms depth-1 scan of `Desktop` and `Downloads`. Queries support slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and single-term acronyms (`> lphl`). Typing `~/` or `/` browses any directory on disk live.
 - Activation history lives in `~/.local/state/bloodcast/frecency.tsv`. The frecency boost is `0` when `count == 0`, otherwise `min(floor(ln(count + 1) * 60) + recency_tier, 400)` with recency tiers `0d = +120`, `1-2d = +80`, `3-6d = +50`, `7-29d = +20`, and `30+d = 0`.
 - Writes take an exclusive lock on `<path>.lock`, keep `last_ts = max(prev.last_ts, now_ts)`, sync a unique `CreateNew` temp file with `Fs.sync(..., Ordered)`, and replace via `rename`. Directory `fsync` is not called after `rename`. Loading rejects missing explicit files, unreadable files, duplicate IDs, malformed rows, zero counts, and control characters without altering existing files.
 
@@ -26,10 +26,10 @@ cd bloodcast
 
 ### Prebuilt release zip
 
-Download `BloodCast-v0.1.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
+Download `BloodCast-v0.2.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
 
 ```bash
-unzip BloodCast-v0.1.0-macos-arm64.zip -d ~/Applications/
+unzip BloodCast-v0.2.0-macos-arm64.zip -d ~/Applications/
 xattr -dr com.apple.quarantine ~/Applications/BloodCast.app
 open ~/Applications/BloodCast.app
 ```
@@ -38,8 +38,8 @@ To bind `Cmd+Space` when Spotlight already uses it, disable Show Spotlight searc
 
 ### Shortcuts, data, and permissions
 
-- Press `Cmd+Space` (or `Option+Space` fallback) to toggle BloodCast, Up and Down or `Ctrl+P` and `Ctrl+N` to move, Return to open, `Cmd+Return` or `Cmd+Shift+O` to reveal a file, folder, or app in Finder, `Cmd+Shift+C` to copy its path, `Tab` to drill into a selected folder or enter `Search Files`, `Cmd+1` through `Cmd+8` to jump to a row, `Cmd+R` to refresh apps and files, Esc to clear or close, and `Cmd+Q` to quit.
-- BloodCast makes no network requests. Activation counts, timestamps, and stable entry IDs (including full application paths) are stored in `~/.local/state/bloodcast/frecency.tsv`. LaunchAgent output goes to `~/Library/Logs/bloodcast.log`.
+- Press `Cmd+Space` (or `Option+Space` fallback) to toggle BloodCast, Up and Down or `Ctrl+P` and `Ctrl+N` to move, Return to open, `Cmd+Y` to Quick Look preview a file, folder, or app, `Cmd+Return` or `Cmd+Shift+O` to reveal a file, folder, or app in Finder, `Cmd+Shift+C` to copy its path, `Tab` to drill into a selected folder or enter `Search Files`, `Cmd+1` through `Cmd+8` to jump to a row, `Cmd+R` to refresh apps and files, Esc to clear or close, and `Cmd+Q` to quit.
+- BloodCast makes no network requests. Activation counts, timestamps, and stable entry IDs (including full application paths) are stored in `~/.local/state/bloodcast/frecency.tsv`, and the file-index snapshot is cached at `~/.local/state/bloodcast/files.bin` (`0600`). LaunchAgent output goes to `~/Library/Logs/bloodcast.log`.
 - Built-in window commands require macOS Accessibility permission under System Settings, Privacy & Security, Accessibility.
 
 ## Query and ranking
@@ -59,9 +59,9 @@ Entries use stable IDs (`app:<path>`, `cmd:<name>`, `file:<path>`). Corpus files
 
 ## Benchmark results
 
-Measured on clean commit `a4e74b9b8aebf2d0bcb43ffad6269789b744b42f` (`git_dirty: false`) on Apple M4 Max (16 cores), macOS 27.3 (Build `26C62`), Blood `0.0.22` (`#609f4152`, `--release --opt=s --lto=full`), and Rust `1.96.0` (`ac68faa20`).
+Measured on clean commit `c98d88db0e72102f3f3aab63cb8c570ccbbd8376` (`git_dirty: false`) on Apple M4 Max (16 cores), macOS 27.3 (Build `26C62`), Blood `0.0.22` (`#609f4152`, `--release --opt=s --lto=full`), and Rust `1.96.0` (`ac68faa20`).
 
-- Blood binary SHA-256: `7366a10989264209aacfc2e987c9f3c96d5f99386022d18279447f9839ba0d85`
+- Blood binary SHA-256: `837caaec9371d06fa5bb5362d16862b4b26ed06e837ecfe4199ee50c9317745f`
 - Rust binary SHA-256: `9ea14d5ee478e7907a0539dcb046624cf419762b9affa188309cd0983a17af4b`
 - Corpus ([eval/corpus.tsv](eval/corpus.tsv), SHA-256 `11570490...`): 2,178 entries (157 apps, 18 commands, 16 hand-authored synthetic files, 3 accented Unicode files, and 1,984 sequentially numbered synthetic filenames) with 20 seeded frecency rows ([eval/frecency.tsv](eval/frecency.tsv)).
 
@@ -73,29 +73,29 @@ Each query ran for 5 alternating-order passes of 200 timed iterations (1,000 run
 
 | Variant | Engine and control | Binary | Peak RSS | Fresh-proc | Eval p50 | Eval p95 | Eval Top-1 | Eval MRR@8 | Eval Neg Spec |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `rust-litecast` | Rust `nucleo-matcher`, `Pattern::parse`, per-query `Matcher::new`, full sort | 473.6 KiB | 2.69 MiB | 5.33 ms | 24.2 us | 110.2 us | 24/30 (80.0%) | 0.830 | 8/10 (80%) |
-| `rust-tuned` | Rust `nucleo-matcher`, pre-alloc and `Utf32String`, literal terms, full sort | 473.6 KiB | 2.67 MiB | 5.37 ms | 19.3 us | 79.7 us | 26/30 (86.7%) | 0.896 | 10/10 (100%) |
-| `rust-bitmask` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, full sort | 473.6 KiB | 2.67 MiB | 5.20 ms | 2.1 us | 75.0 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
-| `rust-bitmask-top8` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, bounded top-8 | 473.6 KiB | 2.67 MiB | 5.49 ms | 2.1 us | 44.4 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
-| `blood-v0` | Blood `pkg/fuzzy`, linear scan, bounded top-8 | 405.9 KiB | 2.00 MiB | 4.25 ms | 14.1 us | 23.6 us | 26/30 (86.7%) | 0.905 | 10/10 (100%) |
-| `blood-v1` | Blood `pkg/fuzzy`, structural bonus, bounded top-8 | 405.9 KiB | 2.00 MiB | 4.53 ms | 14.6 us | 26.5 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
-| `blood-v3` | Blood `pkg/fuzzy`, L1 `u32` bitmask, structural bonus, bounded top-8 | 405.9 KiB | 2.00 MiB | 4.44 ms | 1.8 us | 18.2 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
-| `blood-v4` | Blood `pkg/fuzzy`, ordered-pair super-bitsets, CSR struct2, 4-tier exact pruning | 405.9 KiB | 2.00 MiB | 4.32 ms | 0.2 us | 3.6 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `rust-litecast` | Rust `nucleo-matcher`, `Pattern::parse`, per-query `Matcher::new`, full sort | 473.6 KiB | 2.69 MiB | 5.63 ms | 23.8 us | 108.6 us | 24/30 (80.0%) | 0.830 | 8/10 (80%) |
+| `rust-tuned` | Rust `nucleo-matcher`, pre-alloc and `Utf32String`, literal terms, full sort | 473.6 KiB | 2.67 MiB | 5.56 ms | 19.0 us | 78.4 us | 26/30 (86.7%) | 0.896 | 10/10 (100%) |
+| `rust-bitmask` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, full sort | 473.6 KiB | 2.67 MiB | 5.24 ms | 2.1 us | 73.2 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
+| `rust-bitmask-top8` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, bounded top-8 | 473.6 KiB | 2.67 MiB | 4.98 ms | 2.1 us | 44.5 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
+| `blood-v0` | Blood `pkg/fuzzy`, linear scan, bounded top-8 | 438.1 KiB | 2.03 MiB | 4.41 ms | 14.4 us | 24.1 us | 26/30 (86.7%) | 0.905 | 10/10 (100%) |
+| `blood-v1` | Blood `pkg/fuzzy`, structural bonus, bounded top-8 | 438.1 KiB | 2.03 MiB | 4.35 ms | 14.5 us | 26.2 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `blood-v3` | Blood `pkg/fuzzy`, L1 `u32` bitmask, structural bonus, bounded top-8 | 438.1 KiB | 2.03 MiB | 4.30 ms | 1.8 us | 19.1 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `blood-v4` | Blood `pkg/fuzzy`, ordered-pair super-bitsets, CSR struct2, 4-tier exact pruning | 438.1 KiB | 2.03 MiB | 4.45 ms | 0.2 us | 3.7 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
 
 ### Train and validation splits (27 positive, 3 negative each)
 
 | Variant | Train p50 | Val p50 | Val p95 | Train Top-1 | Val Top-1 | Val MRR@8 | Val Neg Spec |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `rust-litecast` | 21.8 us | 23.4 us | 86.5 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
-| `rust-tuned` | 17.8 us | 18.9 us | 78.8 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
-| `rust-bitmask` | 1.7 us | 1.7 us | 74.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `rust-litecast` | 21.6 us | 23.0 us | 86.1 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
+| `rust-tuned` | 17.7 us | 19.2 us | 75.5 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
+| `rust-bitmask` | 1.6 us | 1.6 us | 73.6 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
 | `rust-bitmask-top8` | 1.6 us | 1.6 us | 37.4 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v0` | 14.1 us | 13.8 us | 23.1 us | 23/27 (85.2%) | 22/27 (81.5%) | 0.872 | 3/3 (100%) |
-| `blood-v1` | 14.1 us | 13.7 us | 25.4 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v3` | 1.5 us | 1.4 us | 16.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v4` | 0.2 us | 0.2 us | 2.0 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v0` | 14.0 us | 13.8 us | 23.4 us | 23/27 (85.2%) | 22/27 (81.5%) | 0.872 | 3/3 (100%) |
+| `blood-v1` | 13.9 us | 13.6 us | 25.8 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v3` | 1.6 us | 1.4 us | 16.1 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v4` | 0.2 us | 0.2 us | 2.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
 
-Between the fastest Blood engine (`blood-v4`) and the fastest Rust baseline (`rust-bitmask-top8`), Blood is 12.5x faster at Eval p50 (`0.17 us` vs `2.13 us`), 12.4x faster at Eval p95 (`3.58 us` vs `44.40 us`), 18.4x faster at Val p95 (`2.03 us` vs `37.36 us`), 67.7 KiB smaller (`405.9 KiB` vs `473.6 KiB`), 0.67 MiB lower in peak RSS (`2.00 MiB` vs `2.67 MiB`), and 1.17 ms faster in fresh-process cold start (`4.32 ms` vs `5.49 ms` via `/usr/bin/time -l`; `2.49 ms` vs `3.48 ms` via direct `os.wait4()`, with `0.17 ms` above `bloodcast --help`). Compared to `blood-v3`, `blood-v4` is 10.6x faster at Eval p50 (`0.17 us` vs `1.80 us`), 8.0x faster at Val p95 (`2.03 us` vs `16.18 us`), and 5.1x faster at Eval p95 (`3.58 us` vs `18.23 us`). Moving the AppKit frameworks into lazy-loaded `libbloodcast_ui.dylib` and streaming single-shot `--query` calls cut peak RSS from `5.78 MiB` (directly linked UI binary) to `2.00 MiB`.
+Between the fastest Blood engine (`blood-v4`) and the fastest Rust baseline (`rust-bitmask-top8`), Blood is 12.6x faster at Eval p50 (`0.17 us` vs `2.14 us`), 11.9x faster at Eval p95 (`3.74 us` vs `44.54 us`), 17.3x faster at Val p95 (`2.17 us` vs `37.44 us`), 35.5 KiB smaller (`438.1 KiB` vs `473.6 KiB`), 0.64 MiB lower in peak RSS (`2.03 MiB` vs `2.67 MiB`), and 0.53 ms faster in fresh-process cold start (`4.45 ms` vs `4.98 ms` via `/usr/bin/time -l`; `1.56 ms` vs `2.27 ms` via direct `os.wait4()`, with `0.22 ms` above `bloodcast --help`). Compared to `blood-v3`, `blood-v4` is 10.8x faster at Eval p50 (`0.17 us` vs `1.83 us`), 7.4x faster at Val p95 (`2.17 us` vs `16.11 us`), and 5.1x faster at Eval p95 (`3.74 us` vs `19.06 us`). Moving the AppKit frameworks into lazy-loaded `libbloodcast_ui.dylib` and streaming single-shot `--query` calls cut peak RSS from `5.78 MiB` (directly linked UI binary) to `2.03 MiB`.
 
 The one Top-1 difference on the 40-query suite (`30/30` vs `29/30`) is `mc`, where Blood scores `MonitorControl` at `587` over `Mission Control` at `585` and Rust scores `Mission Control` at `593` over `MonitorControl` at `589`.
 
