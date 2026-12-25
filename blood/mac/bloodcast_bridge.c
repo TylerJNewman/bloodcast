@@ -17,11 +17,13 @@ typedef void (*fn_set_query_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_open_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_open_path_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_reveal_t)(const uint8_t *, size_t);
+typedef int32_t (*fn_quicklook_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_copy_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_cmd_t)(const uint8_t *, size_t);
 typedef void (*fn_files_start_t)(const uint8_t *, size_t);
 typedef uint64_t (*fn_files_len_t)(void);
 typedef uint64_t (*fn_files_copy_t)(uint8_t *, size_t);
+typedef uint64_t (*fn_recent_snap_t)(const uint8_t *, size_t, uint8_t *, size_t);
 typedef void (*fn_shutdown_t)(void);
 
 static void *g_ui_handle = NULL;
@@ -35,11 +37,13 @@ static fn_set_query_t p_set_query = NULL;
 static fn_open_t p_open = NULL;
 static fn_open_path_t p_open_path = NULL;
 static fn_reveal_t p_reveal = NULL;
+static fn_quicklook_t p_quicklook = NULL;
 static fn_copy_t p_copy = NULL;
 static fn_cmd_t p_cmd = NULL;
 static fn_files_start_t p_files_start = NULL;
 static fn_files_len_t p_files_len = NULL;
 static fn_files_copy_t p_files_copy = NULL;
+static fn_recent_snap_t p_recent_snap = NULL;
 static fn_shutdown_t p_shutdown = NULL;
 
 static void bc_reset_ui_syms(void) {
@@ -53,11 +57,13 @@ static void bc_reset_ui_syms(void) {
     p_open = NULL;
     p_open_path = NULL;
     p_reveal = NULL;
+    p_quicklook = NULL;
     p_copy = NULL;
     p_cmd = NULL;
     p_files_start = NULL;
     p_files_len = NULL;
     p_files_copy = NULL;
+    p_recent_snap = NULL;
     p_shutdown = NULL;
 }
 
@@ -106,15 +112,18 @@ static int bc_load_ui_lib(void) {
     p_open = (fn_open_t)dlsym(g_ui_handle, "bc_ui_open_app");
     p_open_path = (fn_open_path_t)dlsym(g_ui_handle, "bc_ui_open_path");
     p_reveal = (fn_reveal_t)dlsym(g_ui_handle, "bc_ui_reveal_path");
+    p_quicklook = (fn_quicklook_t)dlsym(g_ui_handle, "bc_ui_quicklook_path");
     p_copy = (fn_copy_t)dlsym(g_ui_handle, "bc_ui_copy_text");
     p_cmd = (fn_cmd_t)dlsym(g_ui_handle, "bc_ui_run_window_cmd");
     p_files_start = (fn_files_start_t)dlsym(g_ui_handle, "bc_ui_files_start");
     p_files_len = (fn_files_len_t)dlsym(g_ui_handle, "bc_ui_files_len");
     p_files_copy = (fn_files_copy_t)dlsym(g_ui_handle, "bc_ui_files_copy");
+    p_recent_snap = (fn_recent_snap_t)dlsym(g_ui_handle, "bc_ui_recent_snap");
     p_shutdown = (fn_shutdown_t)dlsym(g_ui_handle, "bc_ui_shutdown");
     if (!p_init || !p_wait || !p_clear || !p_push || !p_render || !p_hide ||
-        !p_set_query || !p_open || !p_open_path || !p_reveal || !p_copy ||
-        !p_cmd || !p_files_start || !p_files_len || !p_files_copy || !p_shutdown) {
+        !p_set_query || !p_open || !p_open_path || !p_reveal || !p_quicklook ||
+        !p_copy || !p_cmd || !p_files_start || !p_files_len || !p_files_copy ||
+        !p_recent_snap || !p_shutdown) {
         fprintf(stderr, "bloodcast: libbloodcast_ui.dylib missing required symbols\n");
         bc_reset_ui_syms();
         dlclose(g_ui_handle);
@@ -186,6 +195,11 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
     return p_reveal(path_ptr, path_len);
 }
 
+int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
+    if (!p_quicklook) return -1;
+    return p_quicklook(path_ptr, path_len);
+}
+
 int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len) {
     if (!p_copy) return -1;
     return p_copy(text_ptr, text_len);
@@ -208,6 +222,11 @@ uint64_t bc_ui_files_len(void) {
 uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap) {
     if (!p_files_copy) return 0;
     return p_files_copy(buf_ptr, buf_cap);
+}
+
+uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap) {
+    if (!p_recent_snap) return 0;
+    return p_recent_snap(home_ptr, home_len, buf_ptr, buf_cap);
 }
 
 void bc_ui_shutdown(void) {

@@ -14,6 +14,7 @@ enum {
     BC_EV_COPY_PATH = 6,
     BC_EV_TAB = 7,
     BC_EV_FILES_READY = 8,
+    BC_EV_QUICKLOOK = 9,
 };
 
 typedef struct {
@@ -44,11 +45,13 @@ void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len);
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len);
+int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len);
 int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len);
 void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len);
 uint64_t bc_ui_files_len(void);
 uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap);
+uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap);
 void bc_ui_shutdown(void);
 
 #endif

@@ -350,6 +350,20 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         reconstruct_file_path(fi, 5u32, mut pbuf)
         assert (try pbuf.to_str())? == "/home/u/Documents/Archive/invoice-old.pdf"
 
+        let cache_p = "/home/u/.local/state/bloodcast/files.bin"
+        save_file_index_cache(cache_p, blob.view_of())
+        let fi_cached = load_file_index_cache(cache_p)
+        assert fi_cached.name_start.len() == 6u64
+        std.sys.Fs.write("/home/u/.local/state/bloodcast/bad.bin", std.bytes.of_str("BADHEADER1234"))?
+        assert load_file_index_cache("/home/u/.local/state/bloodcast/bad.bin").name_start.len() == 0u64
+
+        let rblob = std.bytes.Bytes.with_capacity(256u64)
+        push_u32_le_test(mut rblob, 3u32)
+        push_file_rec_test(mut rblob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/home/u")
+        push_file_rec_test(mut rblob, 0u32, 1u8, 1u8, 0u64, "Downloads")
+        push_file_rec_test(mut rblob, 1u32, 2u8, 0u8, 9999u64, "Low-Poly Head Likeness.md")
+        let recent_fi = parse_file_index_blob(rblob.view_of())
+
         let bad_fi = parse_file_index_blob("x")
         assert bad_fi.name_start.len() == 0u64
 
@@ -360,22 +374,34 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         let m = fuzzy.Matcher.new(.Insensitive)
         let rows = Vec.with_capacity<UiRow>(8u64)
 
-        query_file_index(fi, boosts, ">", 8u64, mut m, mut rows)
-        assert rows.len() >= 2u64
+        query_file_index(fi, recent_fi, boosts, ">", 8u64, mut m, mut rows)
+        assert rows.len() >= 3u64
         assert rows[0].target == "/home/u/Documents/Archive/invoice-old.pdf"
-        assert rows[1].target == "/home/u/Downloads/invoice-2026.pdf"
+        assert rows[1].target == "/home/u/Downloads/Low-Poly Head Likeness.md"
+        assert rows[2].target == "/home/u/Downloads/invoice-2026.pdf"
 
-        query_file_index(fi, boosts, "> downloads/inv", 8u64, mut m, mut rows)
+        query_file_index(fi, recent_fi, boosts, "> downloads/inv", 8u64, mut m, mut rows)
         assert rows.len() == 1u64
         assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
 
-        query_file_index(fi, boosts, "> downloads/", 8u64, mut m, mut rows)
+        query_file_index(fi, recent_fi, boosts, "> downloads/", 8u64, mut m, mut rows)
+        assert rows.len() == 2u64
+
+        query_file_index(fi, recent_fi, boosts, "> archive/old", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].target == "/home/u/Documents/Archive/invoice-old.pdf"
+
+        query_file_index(fi, recent_fi, boosts, "> downloads invoice", 8u64, mut m, mut rows)
         assert rows.len() == 1u64
         assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
 
-        query_file_index(fi, boosts, "> archive/old", 8u64, mut m, mut rows)
+        query_file_index(fi, recent_fi, boosts, "> invoice downloads", 8u64, mut m, mut rows)
         assert rows.len() == 1u64
-        assert rows[0].target == "/home/u/Documents/Archive/invoice-old.pdf"
+        assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
+
+        query_file_index(fi, recent_fi, boosts, "> lphl", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].target == "/home/u/Downloads/Low-Poly Head Likeness.md"
 
         assert is_path_query("~")
         assert is_path_query("~/Downloads")

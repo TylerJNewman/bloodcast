@@ -53,6 +53,7 @@ static EventHandlerRef g_event_handler = NULL;
 static EventHotKeyRef g_hotkey_ref = NULL;
 static dispatch_source_t g_sigterm_src = nil;
 static dispatch_source_t g_sigint_src = nil;
+static NSTask *g_ql_task = nil;
 
 static NSString *g_current_query = @"";
 static NSString *g_hotkey_label = @"";
@@ -529,6 +530,12 @@ static void bc_toggle_panel(void) {
         if (ch == 'r' || ch == 'R') {
             bc_emit_event(BC_EV_REFRESH, 0);
             return YES;
+        }
+        if (ch == 'y' || ch == 'Y') {
+            if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
+                bc_emit_event(BC_EV_QUICKLOOK, (uint32_t)g_selected);
+                return YES;
+            }
         }
         if (ch == 'q' || ch == 'Q') {
             g_should_stop = 1;
@@ -1064,6 +1071,34 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
         }
         NSURL *url = [NSURL fileURLWithPath:path];
         [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+    }
+    return 0;
+}
+
+int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
+    if (path_ptr == NULL || path_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
+        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            return -2;
+        }
+        if (g_ql_task != nil && g_ql_task.isRunning) {
+            [g_ql_task terminate];
+        }
+        g_ql_task = nil;
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/qlmanage"];
+        task.arguments = @[@"-p", path];
+        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+        task.standardOutput = devNull;
+        task.standardError = devNull;
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) {
+            return -3;
+        }
+        g_ql_task = task;
     }
     return 0;
 }
@@ -1636,8 +1671,99 @@ uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap) {
     return copied;
 }
 
+static int bc_buf_push_rec(uint8_t *buf, size_t *pos, size_t cap, uint32_t parent, uint8_t depth, uint8_t is_dir, uint64_t mtime, const char *name, uint16_t nlen) {
+    if (*pos + 16 + (size_t)nlen > cap) return -1;
+    uint8_t *p = buf + *pos;
+    memcpy(p, &parent, 4);
+    p[4] = depth;
+    p[5] = is_dir;
+    memcpy(p + 6, &nlen, 2);
+    memcpy(p + 8, &mtime, 8);
+    if (nlen > 0) memcpy(p + 16, name, nlen);
+    *pos += 16 + (size_t)nlen;
+    return 0;
+}
+
+uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap) {
+    if (home_ptr == NULL || home_len == 0 || home_len >= 4000 || buf_ptr == NULL || buf_cap < 64) {
+        return 0;
+    }
+    char home[4096];
+    memcpy(home, home_ptr, home_len);
+    home[home_len] = '\0';
+    size_t hlen = home_len;
+    while (hlen > 1 && home[hlen - 1] == '/') {
+        hlen--;
+    }
+    home[hlen] = '\0';
+
+    size_t pos = 4;
+    uint32_t count = 0;
+    if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, 0xFFFFFFFFu, 0, 1, 0, home, (uint16_t)hlen) != 0) {
+        return 0;
+    }
+    count = 1;
+
+    static const char *SUBS[] = { "Downloads", "Desktop", NULL };
+    const uint32_t MAX_RECENT = 2000;
+    for (int s = 0; SUBS[s] != NULL && count < MAX_RECENT; s++) {
+        char dir_path[4096];
+        int dn = snprintf(dir_path, sizeof(dir_path), "%s/%s", home, SUBS[s]);
+        if (dn <= 0 || (size_t)dn >= sizeof(dir_path)) continue;
+        int dfd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd < 0) continue;
+        DIR *dir = fdopendir(dfd);
+        if (dir == NULL) {
+            close(dfd);
+            continue;
+        }
+        uint32_t sub_idx = count;
+        if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, 0u, 1, 1, 0, SUBS[s], (uint16_t)strlen(SUBS[s])) != 0) {
+            closedir(dir);
+            break;
+        }
+        count++;
+        struct dirent *de;
+        while ((de = readdir(dir)) != NULL && count < MAX_RECENT) {
+            const char *nm = de->d_name;
+            size_t nlen = de->d_namlen;
+            if (nlen == 0 || nm[0] == '.' || nlen > 1024) continue;
+            int has_ctrl = 0;
+            for (size_t ci = 0; ci < nlen; ci++) {
+                uint8_t c = (uint8_t)nm[ci];
+                if (c < 32 || c == 127) { has_ctrl = 1; break; }
+            }
+            if (has_ctrl) continue;
+            uint8_t is_dir = 0;
+            uint64_t mtime = 0;
+            struct stat st;
+            if (fstatat(dirfd(dir), nm, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+                if (st.st_mtime > 0) mtime = (uint64_t)st.st_mtime;
+            } else if (de->d_type == DT_DIR) {
+                is_dir = 1;
+            }
+            if (is_dir && bc_is_skip_dir(nm)) continue;
+            int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
+            if (bc_is_media_library(nm, nlen)) mtime = 0;
+            uint8_t stored_dir = (is_dir && !is_pkg) ? 1 : 0;
+            if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, sub_idx, 2, stored_dir, mtime, nm, (uint16_t)nlen) != 0) {
+                break;
+            }
+            count++;
+        }
+        closedir(dir);
+    }
+    memcpy(buf_ptr, &count, 4);
+    return (uint64_t)pos;
+}
+
 void bc_ui_shutdown(void) {
     g_should_stop = 1;
+    if (g_ql_task != nil && g_ql_task.isRunning) {
+        [g_ql_task terminate];
+    }
+    g_ql_task = nil;
     if (g_hotkey_ref != NULL) {
         UnregisterEventHotKey(g_hotkey_ref);
         g_hotkey_ref = NULL;
