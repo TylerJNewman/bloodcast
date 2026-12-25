@@ -21,7 +21,7 @@ The benchmark tests two ranking families:
 
 `blood-v4` produces the exact same top-8 `(id, name, score)` rankings as unpruned `blood-v1` (verified with 0 mismatches across 1,350 differential queries and 101 single-query streaming parity checks). It splits entries into a frecency-sorted `hot` tier (apps, commands, frecent entries, non-ASCII names) and a tie-break-sorted `cold` tier (zero-frecency ASCII files), uses 64-wide ordered-pair bitsets with single-`u64` super-bitsets, CSR 2-byte prefix and acronym tables for structural cutoff skips, exact 4-tier boundary branch-and-bound against `pkg/fuzzy` score ceilings, reusable query scratch buffers, and a single-pass streaming scanner for one-shot `--corpus --query` invocations.
 
-`blood-v3`, `blood-v4`, and `rust-bitmask-top8` share structural bonuses, bounded top-8 insertion, and tie-breaking by score descending, name length ascending, name ascending, target ascending, and ID ascending. The fuzzy matchers (`pkg/fuzzy` in Blood and `nucleo-matcher` in Rust) and their Unicode matching still differ. For example, `cafeine` matches `Caféine` in Rust (`Normalization::Smart`) and does not match in Blood.
+`blood-v3`, `blood-v4`, and `rust-bitmask-top8` share structural bonuses, bounded top-8 insertion, and tie-breaking by score descending, name length ascending, name ascending, target ascending, and ID ascending. As of `v0.4.0`, BloodCast also folds Latin-1/Extended-A diacritics and strips Unicode combining marks (macOS NFD) on non-ASCII entries and queries with zero ASCII-path overhead while preserving original raw bytes, downranks build/swap noise files (`.o`, `.swp`, `~`, `.DS_Store`), applies a multiset-prefiltered Damerau-1 adjacent-transposition fallback only when exact/fuzzy matching returns zero hits, and adds `pref2`/`init2`/`word2` CSR-first pruning for large corpora (`> 4,096` entries).
 
 Entries use stable IDs (`app:<path>`, `cmd:<name>`, `file:<path>`). Corpus files require three tab-separated columns with kind `app`, `cmd`, or `file` and no control bytes below `0x20` or equal to `0x7f`.
 
@@ -86,6 +86,26 @@ Matched A/B run on a live 69,290-entry `~/.local/state/bloodcast/files.bin` snap
 The one Top-1 difference on the 40-query suite (`30/30` vs `29/30`) is `mc`, where Blood scores `MonitorControl` at `587` over `Mission Control` at `585` and Rust scores `Mission Control` at `593` over `MonitorControl` at `589`.
 
 An earlier `blood-v2` variant packed names into a flat buffer with `fuzzy.Matcher.scan_ascii_records` and a 220 KiB byte-offset lookup table. It regressed p95, fresh-process time, and binary size on this 2.1k corpus and was reverted in favor of `blood-v3` and `blood-v4`.
+
+### v0.4.0 cross-repo eval and competitor head-to-head
+
+Evaluated on commit `9518bcb` (Apple M4 Max, 16 cores, macOS 27.3, load ~21) across 3 interleaved alternating rounds against release builds of `saghen/frizbee` (ARM64 NEON, 1-thread and 8-thread), `helix-editor/nucleo` (Rust), and `jhawthorn/fzy` (C):
+
+| Corpus | BloodCast `v0.4.0` (1t) | `frizbee` NEON 1t | `frizbee` NEON 8t | `nucleo` (Rust) | `fzy` (C) |
+|---|---:|---:|---:|---:|---:|
+| 2.1k launcher (40 q) | **0.23 us** (`0.22-0.23`) | 7.19 us | 35.47 us | 19.09 us | 66.53 us |
+| 13k UE4 paths (20 q) | **4.44 us** (`4.17-4.87`) | 50.01 us | 86.69 us | 223.45 us | 404.97 us |
+| 47k Steam titles (20 q) | **34.69 us** (`27.15-37.34`) | 352.94 us | 137.72 us | 1,561.14 us | 1,655.95 us |
+| 69k live disk (`>` `FileIndex`, 13 q) | **37.56 us** (`36.48-40.73`) | 979.44 us | 298.41 us | 3,288.88 us | 6,671.00 us |
+
+Tail note: on `47k_steam` non-prefix / non-word-start p95 queries, 8-thread NEON `frizbee` (`170.5 us`) remains faster than single-threaded BloodCast (`574.7 us`).
+
+On the 60-case v2 cross-repo quality suite ([eval/v2_cases.json](eval/v2_cases.json), [eval/run_eval_v2.py](eval/run_eval_v2.py), 20 train / 20 val / 20 test covering Vicinae diacritics and ordering, Verve macOS NFD byte preservation, fzy pairwise invariants, noise-file downranking, Damerau-1 typos, and hard negatives):
+
+- Baseline (`5b085a3`): `14/20 (70%)` train, `12/20 (60%)` val, `11/20 (55%)` test
+- `v0.4.0` (`9518bcb`): `20/20 (100%)` train, `20/20 (100%)` val, `20/20 (100%)` test (`100%` negative specificity; original `eval/run_eval.py` guardrail unchanged at `30/30` Top-1, `10/10` Neg Spec, `0.2 us` p50, `4.0 us` p95, `502.6 KiB`, `2.06 MiB` RSS)
+- Cold `bc_ui_init(0)` (5-round interleaved A/B): `92.52 ms` (`84.44-113.32`) -> `79.09 ms` (`72.81-84.17`), `WritingTools` loaded `True -> False`, init `phys_footprint` `15.19 -> 14.31 MiB`, live `BloodCast.app` footprint `33 MB -> 26 MB`.
+- An intermediate `v4` `FileIndex` expansion (`+650` LOC, `+32 KiB`) only gained `1.07x` median while regressing 6 single-term queries (`> 2026`, `> readme`) and was reverted before `v0.4.0`.
 
 ## CLI usage
 
