@@ -27,9 +27,9 @@ Entries use stable IDs (`app:<path>`, `cmd:<name>`, `file:<path>`). Corpus files
 
 ## Benchmark results
 
-Measured on clean commit `cbaf94f10bbc7b70b31af7d74d8089cbe000f5f0` (`git_dirty: false`) on Apple M4 Max (16 cores), macOS 27.3 (Build `26C62`), Blood `0.0.22` (`#609f4152`, `--release --opt=s --lto=full`), and Rust `1.96.0` (`ac68faa20`).
+Measured on clean commit `7f72e486c36d015e14d9b4f9c938a0e754ff7fbd` (`git_dirty: false`) on Apple M4 Max (16 cores), macOS 27.3 (Build `26C62`), Blood `0.0.22` (`#609f4152`, `--release --opt=s --lto=full`), and Rust `1.96.0` (`ac68faa20`).
 
-- Blood binary SHA-256: `c599b09daf186839cbe9144441cd00bc174d13354ef131c111c03f51bb10e393`
+- Blood binary SHA-256: `1e62c940f71ebc952edf9a52d85ae2b7c62c4e6297a7ef0bb3d305854f572355`
 - Rust binary SHA-256: `9ea14d5ee478e7907a0539dcb046624cf419762b9affa188309cd0983a17af4b`
 - Corpus ([eval/corpus.tsv](eval/corpus.tsv), SHA-256 `11570490...`): 2,178 entries (157 apps, 18 commands, 16 hand-authored synthetic files, 3 accented Unicode files, and 1,984 sequentially numbered synthetic filenames) with 20 seeded frecency rows ([eval/frecency.tsv](eval/frecency.tsv)).
 
@@ -41,29 +41,47 @@ Each query ran for 5 alternating-order passes of 200 timed iterations (1,000 run
 
 | Variant | Engine and control | Binary | Peak RSS | Fresh-proc | Eval p50 | Eval p95 | Eval Top-1 | Eval MRR@8 | Eval Neg Spec |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `rust-litecast` | Rust `nucleo-matcher`, `Pattern::parse`, per-query `Matcher::new`, full sort | 473.6 KiB | 2.70 MiB | 5.57 ms | 23.9 us | 108.2 us | 24/30 (80.0%) | 0.830 | 8/10 (80%) |
-| `rust-tuned` | Rust `nucleo-matcher`, pre-alloc and `Utf32String`, literal terms, full sort | 473.6 KiB | 2.69 MiB | 5.39 ms | 19.3 us | 78.3 us | 26/30 (86.7%) | 0.896 | 10/10 (100%) |
-| `rust-bitmask` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, full sort | 473.6 KiB | 2.69 MiB | 5.20 ms | 2.1 us | 75.2 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
-| `rust-bitmask-top8` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, bounded top-8 | 473.6 KiB | 2.69 MiB | 5.32 ms | 2.1 us | 44.2 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
-| `blood-v0` | Blood `pkg/fuzzy`, linear scan, bounded top-8 | 438.2 KiB | 2.03 MiB | 4.62 ms | 14.2 us | 23.7 us | 26/30 (86.7%) | 0.905 | 10/10 (100%) |
-| `blood-v1` | Blood `pkg/fuzzy`, structural bonus, bounded top-8 | 438.2 KiB | 2.03 MiB | 4.57 ms | 14.2 us | 26.1 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
-| `blood-v3` | Blood `pkg/fuzzy`, L1 `u32` bitmask, structural bonus, bounded top-8 | 438.2 KiB | 2.03 MiB | 4.41 ms | 1.8 us | 18.9 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
-| `blood-v4` | Blood `pkg/fuzzy`, ordered-pair super-bitsets, CSR struct2, 4-tier exact pruning | 438.2 KiB | 2.03 MiB | 4.44 ms | 0.2 us | 3.7 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `rust-litecast` | Rust `nucleo-matcher`, `Pattern::parse`, per-query `Matcher::new`, full sort | 473.6 KiB | 2.70 MiB | 5.70 ms | 38.6 us | 317.8 us | 24/30 (80.0%) | 0.830 | 8/10 (80%) |
+| `rust-tuned` | Rust `nucleo-matcher`, pre-alloc and `Utf32String`, literal terms, full sort | 473.6 KiB | 2.69 MiB | 5.84 ms | 20.6 us | 88.2 us | 26/30 (86.7%) | 0.896 | 10/10 (100%) |
+| `rust-bitmask` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, full sort | 473.6 KiB | 2.69 MiB | 5.75 ms | 2.4 us | 81.5 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
+| `rust-bitmask-top8` | Rust `nucleo-matcher`, L1 `u32` bitmask, structural bonus, bounded top-8 | 473.6 KiB | 2.69 MiB | 7.18 ms | 2.3 us | 47.5 us | 29/30 (96.7%) | 0.983 | 10/10 (100%) |
+| `blood-v0` | Blood `pkg/fuzzy`, linear scan, bounded top-8 | 454.2 KiB | 2.05 MiB | 5.19 ms | 16.2 us | 27.2 us | 26/30 (86.7%) | 0.905 | 10/10 (100%) |
+| `blood-v1` | Blood `pkg/fuzzy`, structural bonus, bounded top-8 | 454.2 KiB | 2.05 MiB | 4.54 ms | 15.7 us | 28.6 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `blood-v3` | Blood `pkg/fuzzy`, L1 `u32` bitmask, structural bonus, bounded top-8 | 454.2 KiB | 2.05 MiB | 4.45 ms | 2.1 us | 21.9 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
+| `blood-v4` | Blood `pkg/fuzzy`, ordered-pair super-bitsets, CSR struct2, 4-tier exact pruning | 454.2 KiB | 2.05 MiB | 4.52 ms | 0.2 us | 4.4 us | 30/30 (100.0%) | 1.000 | 10/10 (100%) |
 
 ### Train and validation splits (27 positive, 3 negative each)
 
 | Variant | Train p50 | Val p50 | Val p95 | Train Top-1 | Val Top-1 | Val MRR@8 | Val Neg Spec |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `rust-litecast` | 21.8 us | 23.3 us | 85.8 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
-| `rust-tuned` | 17.7 us | 19.1 us | 76.7 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
-| `rust-bitmask` | 1.6 us | 1.6 us | 74.7 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `rust-bitmask-top8` | 1.6 us | 1.6 us | 37.3 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v0` | 13.7 us | 13.4 us | 22.9 us | 23/27 (85.2%) | 22/27 (81.5%) | 0.872 | 3/3 (100%) |
-| `blood-v1` | 13.8 us | 13.5 us | 25.3 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v3` | 1.5 us | 1.4 us | 16.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
-| `blood-v4` | 0.2 us | 0.2 us | 2.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `rust-litecast` | 23.3 us | 35.0 us | 340.9 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
+| `rust-tuned` | 18.7 us | 20.7 us | 83.6 us | 23/27 (85.2%) | 21/27 (77.8%) | 0.849 | 3/3 (100%) |
+| `rust-bitmask` | 1.8 us | 1.8 us | 83.6 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `rust-bitmask-top8` | 1.8 us | 1.8 us | 40.2 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v0` | 15.8 us | 15.4 us | 25.9 us | 23/27 (85.2%) | 22/27 (81.5%) | 0.872 | 3/3 (100%) |
+| `blood-v1` | 15.7 us | 15.7 us | 29.5 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v3` | 1.8 us | 1.6 us | 18.8 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
+| `blood-v4` | 0.2 us | 0.2 us | 2.3 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
 
-Between `blood-v4` and `rust-bitmask-top8`, Blood is 12.2x faster at Eval p50 (`0.17 us` vs `2.08 us`), 12.0x faster at Eval p95 (`3.69 us` vs `44.16 us`), 17.3x faster at Val p95 (`2.15 us` vs `37.27 us`), 35.4 KiB smaller (`438.2 KiB` vs `473.6 KiB`), 0.66 MiB lower in peak RSS (`2.03 MiB` vs `2.69 MiB`), and 0.88 ms faster in fresh-process cold start (`4.44 ms` vs `5.32 ms` via `/usr/bin/time -l`; `1.55 ms` vs `2.31 ms` via direct `os.wait4()`, with `0.22 ms` above `bloodcast --help`). Compared to `blood-v3`, `blood-v4` is 10.8x faster at Eval p50 (`0.17 us` vs `1.84 us`), 7.5x faster at Val p95 (`2.15 us` vs `16.23 us`), and 5.1x faster at Eval p95 (`3.69 us` vs `18.87 us`).
+Between `blood-v4` and `rust-bitmask-top8`, Blood is 11.9x faster at Eval p50 (`0.19 us` vs `2.26 us`), 10.8x faster at Eval p95 (`4.39 us` vs `47.55 us`), 17.3x faster at Val p95 (`2.33 us` vs `40.20 us`), 19.4 KiB smaller (`454.2 KiB` vs `473.6 KiB`), 0.64 MiB lower in peak RSS (`2.05 MiB` vs `2.69 MiB`), and 2.66 ms faster in fresh-process cold start (`4.52 ms` vs `7.18 ms` via `/usr/bin/time -l`; `1.95 ms` vs `2.38 ms` via direct `os.wait4()`, with `0.42 ms` above `bloodcast --help`). Compared to `blood-v3`, `blood-v4` is 11.3x faster at Eval p50 (`0.19 us` vs `2.14 us`), 8.1x faster at Val p95 (`2.33 us` vs `18.83 us`), and 5.0x faster at Eval p95 (`4.39 us` vs `21.93 us`).
+
+### Live 69k file search (`>` mode)
+
+Matched A/B run on a live 69,290-entry `~/.local/state/bloodcast/files.bin` snapshot comparing the earlier linear `u32` mask scan against the indexed `FileIndex` (`pref2` and `init2` CSR tables, 64-wide character bitsets, topological directory prefiltering, and zero-allocation path reconstruction; 50 iterations per query, 14/14 top-1 parity):
+
+| Query | Linear scan | Indexed `FileIndex` | Speedup |
+|---|---:|---:|---:|
+| `> pdf` | 627 us | 2 us | 313.5x |
+| `> a` | 1,144 us | 5 us | 228.8x |
+| `> inv` | 303 us | 4 us | 75.8x |
+| `> invoice` | 118 us | 3 us | 39.3x |
+| `> readme` | 316 us | 20 us | 15.8x |
+| `> 2026` | 550 us | 38 us | 14.5x |
+| `> bloodcast main` | 1,091 us | 102 us | 10.7x |
+| `> doc pdf` | 1,990 us | 202 us | 9.9x |
+| `> downloads invoice` | 1,010 us | 272 us | 3.7x |
+| `> downloads/pdf` | 400 us | 204 us | 2.0x |
+| 14-query median | 475 us | 34 us | 14.0x |
 
 The one Top-1 difference on the 40-query suite (`30/30` vs `29/30`) is `mc`, where Blood scores `MonitorControl` at `587` over `Mission Control` at `585` and Rust scores `Mission Control` at `593` over `MonitorControl` at `589`.
 

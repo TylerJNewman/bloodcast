@@ -11,17 +11,17 @@ BloodCast is a fast macOS launcher and Spotlight-free file search written in [Bl
 
 ## Basic metrics
 
-Measured on Apple M4 Max (macOS 27.3, 2,178-entry corpus, commit `cbaf94f`) against the fastest matched Rust baseline (`nucleo-matcher`, bitmask + top-8):
+Measured on Apple M4 Max (macOS 27.3, 2,178-entry corpus, commit `7f72e48`) against the fastest matched Rust baseline (`nucleo-matcher`, bitmask + top-8):
 
 | Metric | BloodCast | Rust baseline |
 |---|---:|---:|
-| Binary size (stripped CLI) | 438.2 KiB | 473.6 KiB |
-| Peak memory (CLI) | 2.03 MiB | 2.69 MiB |
-| Cold start (`os.wait4` / `/usr/bin/time`) | 1.55 ms / 4.44 ms | 2.31 ms / 5.32 ms |
-| Search latency (Eval p50 / p95) | 0.17 us / 3.69 us | 2.08 us / 44.16 us |
+| Binary size (stripped CLI) | 454.2 KiB | 473.6 KiB |
+| Peak memory (CLI) | 2.05 MiB | 2.69 MiB |
+| Cold start (`os.wait4` / `/usr/bin/time`) | 1.95 ms / 4.52 ms | 2.38 ms / 7.18 ms |
+| Search latency (Eval p50 / p95) | 0.19 us / 4.39 us | 2.26 us / 47.55 us |
 | Eval Top-1 accuracy (30 queries) | 30/30 (100%) | 29/30 (96.7%) |
 
-In UI mode, `BloodCast.app` idles at ~24 MiB physical memory (69k files loaded) and 0% CPU, with ~1 ms warm `Desktop` and `Downloads` freshness scans. See [BENCHMARKS.md](BENCHMARKS.md) for the full 8-arm suite, architecture details, and reproducible commands.
+In UI mode across 69k real files, `>` file search runs at `34 us` median (`2-5 us` for common prefix queries like `> pdf` and `> inv`, `102-272 us` for folder+file queries like `> bloodcast main` and `> downloads invoice`). `BloodCast.app` idles at ~24 MiB physical memory and 0% CPU, with ~1 ms warm `Desktop` and `Downloads` refreshes. See [BENCHMARKS.md](BENCHMARKS.md) for the full 8-arm suite, 69k file-search table, and reproducible commands.
 
 ## Install on macOS
 
@@ -29,10 +29,10 @@ Requires Apple Silicon and macOS 15 or later.
 
 ### Prebuilt release zip
 
-Download `BloodCast-v0.2.1-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
+Download `BloodCast-v0.2.2-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
 
 ```bash
-unzip BloodCast-v0.2.1-macos-arm64.zip -d ~/Applications/
+unzip BloodCast-v0.2.2-macos-arm64.zip -d ~/Applications/
 xattr -dr com.apple.quarantine ~/Applications/BloodCast.app
 open ~/Applications/BloodCast.app
 ```
