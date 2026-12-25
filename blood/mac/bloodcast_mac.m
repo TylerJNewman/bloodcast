@@ -22,11 +22,51 @@
 
 enum {
     BC_MAX_RESULTS = 8,
-    BC_PANEL_W = 640,
     BC_HEADER_H = 58,
     BC_ROW_H = 42,
     BC_LIST_PAD = 10,
 };
+
+typedef struct {
+    int is_light;
+    CGFloat bg_top_r, bg_top_g, bg_top_b, bg_top_a;
+    CGFloat bg_bot_r, bg_bot_g, bg_bot_b, bg_bot_a;
+    CGFloat acc_r, acc_g, acc_b;
+    CGFloat border_r, border_g, border_b, border_a;
+    CGFloat sheen_r, sheen_g, sheen_b, sheen_a;
+    CGFloat div_r, div_g, div_b, div_a;
+    CGFloat txt_pri_r, txt_pri_g, txt_pri_b, txt_pri_a;
+    CGFloat txt_sec_r, txt_sec_g, txt_sec_b, txt_sec_a;
+    CGFloat txt_mut_r, txt_mut_g, txt_mut_b, txt_mut_a;
+    CGFloat txt_path_sel_r, txt_path_sel_g, txt_path_sel_b, txt_path_sel_a;
+    CGFloat row_bg_r, row_bg_g, row_bg_b, row_bg_a;
+    CGFloat row_bdr_r, row_bdr_g, row_bdr_b, row_bdr_a;
+    CGFloat cmd_bg_r, cmd_bg_g, cmd_bg_b, cmd_bg_a;
+    CGFloat cmd_tint_r, cmd_tint_g, cmd_tint_b, cmd_tint_a;
+    CGFloat cmd_tint_sel_r, cmd_tint_sel_g, cmd_tint_sel_b, cmd_tint_sel_a;
+    CGFloat hint_r, hint_g, hint_b, hint_a;
+} bc_theme_t;
+
+static CGFloat g_panel_w = 640.0;
+static bc_theme_t g_theme;
+static int g_theme_ready = 0;
+static char g_cfg_hotkey[64] = "";
+static char g_active_hotkey[64] = "__unset__";
+static int g_hotkey_is_fallback = 0;
+static char g_cfg_placeholder[80] = "BloodCast";
+
+static int g_walk_use_defaults = 1;
+static uint64_t g_walk_sig = 0;
+static char g_walk_folders_buf[8192] = "";
+static char g_walk_skips_buf[4096] = "";
+
+static dispatch_source_t g_cfg_watch_src = nil;
+static dispatch_source_t g_cfg_file_watch_src = nil;
+static ino_t g_cfg_file_ino = 0;
+static dev_t g_cfg_file_dev = 0;
+static char g_cfg_watch_dir[4096] = "";
+static volatile int g_config_changed_flag = 0;
+static uint64_t g_cfg_debounce_gen = 0;
 
 static uint8_t g_result_kinds[BC_MAX_RESULTS];
 static int64_t g_result_scores[BC_MAX_RESULTS];
@@ -67,6 +107,7 @@ static NSString *g_current_query = @"";
 static NSString *g_hotkey_label = @"";
 static NSMutableDictionary<NSString *, NSImage *> *g_icon_cache = nil;
 static NSStatusItem *g_status_item = nil;
+static NSMenuItem *g_open_menu_item = nil;
 
 @interface BloodCastPanel : NSPanel
 @end
@@ -77,6 +118,7 @@ static NSStatusItem *g_status_item = nil;
 
 static BloodCastPanel *g_panel = nil;
 static BloodCastDelegate *g_delegate = nil;
+static NSVisualEffectView *g_vev = nil;
 static BloodCastDropletView *g_droplet_view = nil;
 static NSTextField *g_search_field = nil;
 static NSTextField *g_empty_label = nil;
@@ -136,6 +178,169 @@ static NSColor *bc_rgba(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:a];
 }
 
+static CGFloat bc_clamp_ch(CGFloat v) {
+    if (v < 0.0) return 0.0;
+    if (v > 255.0) return 255.0;
+    return v;
+}
+
+static void bc_theme_apply_accent(bc_theme_t *t, CGFloat r, CGFloat g, CGFloat b) {
+    t->acc_r = r;
+    t->acc_g = g;
+    t->acc_b = b;
+    t->border_r = r;
+    t->border_g = g;
+    t->border_b = b;
+    t->border_a = t->is_light ? 0.28 : 0.36;
+    t->sheen_r = r;
+    t->sheen_g = g;
+    t->sheen_b = b;
+    t->sheen_a = t->is_light ? 0.35 : 0.55;
+    t->div_r = r;
+    t->div_g = g;
+    t->div_b = b;
+    t->div_a = t->is_light ? 0.16 : 0.22;
+    t->row_bg_r = r;
+    t->row_bg_g = g;
+    t->row_bg_b = b;
+    t->row_bg_a = t->is_light ? 0.14 : 0.22;
+    t->row_bdr_r = r;
+    t->row_bdr_g = g;
+    t->row_bdr_b = b;
+    t->row_bdr_a = t->is_light ? 0.36 : 0.44;
+    t->cmd_bg_r = r;
+    t->cmd_bg_g = g;
+    t->cmd_bg_b = b;
+    t->cmd_bg_a = t->is_light ? 0.12 : 0.16;
+    if (t->is_light) {
+        t->cmd_tint_r = bc_clamp_ch(r * 0.85);
+        t->cmd_tint_g = bc_clamp_ch(g * 0.85);
+        t->cmd_tint_b = bc_clamp_ch(b * 0.85);
+        t->cmd_tint_a = 0.92;
+        t->cmd_tint_sel_r = bc_clamp_ch(r * 0.72);
+        t->cmd_tint_sel_g = bc_clamp_ch(g * 0.72);
+        t->cmd_tint_sel_b = bc_clamp_ch(b * 0.72);
+        t->cmd_tint_sel_a = 1.0;
+        t->hint_r = bc_clamp_ch(r * 0.78);
+        t->hint_g = bc_clamp_ch(g * 0.78);
+        t->hint_b = bc_clamp_ch(b * 0.78);
+        t->hint_a = 0.78;
+    } else {
+        t->cmd_tint_r = bc_clamp_ch(r * 0.85 + 38.0);
+        t->cmd_tint_g = bc_clamp_ch(g * 0.85 + 38.0);
+        t->cmd_tint_b = bc_clamp_ch(b * 0.85 + 38.0);
+        t->cmd_tint_a = 0.90;
+        t->cmd_tint_sel_r = bc_clamp_ch(r * 0.70 + 82.0);
+        t->cmd_tint_sel_g = bc_clamp_ch(g * 0.70 + 82.0);
+        t->cmd_tint_sel_b = bc_clamp_ch(b * 0.70 + 82.0);
+        t->cmd_tint_sel_a = 1.0;
+        t->hint_r = bc_clamp_ch(r * 0.72 + 74.0);
+        t->hint_g = bc_clamp_ch(g * 0.72 + 74.0);
+        t->hint_b = bc_clamp_ch(b * 0.72 + 74.0);
+        t->hint_a = 0.72;
+    }
+}
+
+static void bc_theme_apply_text(bc_theme_t *t) {
+    if (t->is_light) {
+        t->txt_pri_r = 22.0; t->txt_pri_g = 22.0; t->txt_pri_b = 26.0; t->txt_pri_a = 1.0;
+        t->txt_sec_r = 46.0; t->txt_sec_g = 46.0; t->txt_sec_b = 54.0; t->txt_sec_a = 0.92;
+        t->txt_mut_r = 104.0; t->txt_mut_g = 104.0; t->txt_mut_b = 114.0; t->txt_mut_a = 0.62;
+        t->txt_path_sel_r = 68.0; t->txt_path_sel_g = 68.0; t->txt_path_sel_b = 78.0; t->txt_path_sel_a = 0.78;
+    } else {
+        t->txt_pri_r = 248.0; t->txt_pri_g = 248.0; t->txt_pri_b = 250.0; t->txt_pri_a = 1.0;
+        t->txt_sec_r = 230.0; t->txt_sec_g = 232.0; t->txt_sec_b = 236.0; t->txt_sec_a = 0.92;
+        t->txt_mut_r = 186.0; t->txt_mut_g = 190.0; t->txt_mut_b = 198.0; t->txt_mut_a = 0.52;
+        t->txt_path_sel_r = 216.0; t->txt_path_sel_g = 220.0; t->txt_path_sel_b = 228.0; t->txt_path_sel_a = 0.74;
+    }
+}
+
+static void bc_compute_theme(uint32_t theme_id, uint32_t accent_rgb, uint32_t has_accent, uint32_t bg_rgb, uint32_t has_bg) {
+    bc_theme_t t;
+    memset(&t, 0, sizeof(t));
+    if (theme_id == 0 && !has_accent && !has_bg) {
+        t.is_light = 0;
+        t.bg_top_r = 44.0; t.bg_top_g = 14.0; t.bg_top_b = 19.0; t.bg_top_a = 0.84;
+        t.bg_bot_r = 20.0; t.bg_bot_g = 10.0; t.bg_bot_b = 12.0; t.bg_bot_a = 0.90;
+        t.acc_r = 224.0; t.acc_g = 72.0; t.acc_b = 86.0;
+        t.border_r = 220.0; t.border_g = 62.0; t.border_b = 74.0; t.border_a = 0.36;
+        t.sheen_r = 236.0; t.sheen_g = 74.0; t.sheen_b = 88.0; t.sheen_a = 0.55;
+        t.div_r = 218.0; t.div_g = 60.0; t.div_b = 74.0; t.div_a = 0.22;
+        t.txt_pri_r = 250.0; t.txt_pri_g = 240.0; t.txt_pri_b = 240.0; t.txt_pri_a = 1.0;
+        t.txt_sec_r = 236.0; t.txt_sec_g = 222.0; t.txt_sec_b = 224.0; t.txt_sec_a = 0.92;
+        t.txt_mut_r = 214.0; t.txt_mut_g = 174.0; t.txt_mut_b = 178.0; t.txt_mut_a = 0.50;
+        t.txt_path_sel_r = 232.0; t.txt_path_sel_g = 194.0; t.txt_path_sel_b = 198.0; t.txt_path_sel_a = 0.72;
+        t.row_bg_r = 196.0; t.row_bg_g = 40.0; t.row_bg_b = 56.0; t.row_bg_a = 0.25;
+        t.row_bdr_r = 232.0; t.row_bdr_g = 76.0; t.row_bdr_b = 90.0; t.row_bdr_a = 0.44;
+        t.cmd_bg_r = 215.0; t.cmd_bg_g = 56.0; t.cmd_bg_b = 70.0; t.cmd_bg_a = 0.16;
+        t.cmd_tint_r = 226.0; t.cmd_tint_g = 118.0; t.cmd_tint_b = 128.0; t.cmd_tint_a = 0.90;
+        t.cmd_tint_sel_r = 255.0; t.cmd_tint_sel_g = 168.0; t.cmd_tint_sel_b = 176.0; t.cmd_tint_sel_a = 1.0;
+        t.hint_r = 238.0; t.hint_g = 168.0; t.hint_b = 174.0; t.hint_a = 0.72;
+        g_theme = t;
+        g_theme_ready = 1;
+        return;
+    }
+
+    CGFloat ar = 224.0, ag = 72.0, ab = 86.0;
+    if (theme_id == 1) {
+        t.is_light = 0;
+        t.bg_top_r = 34.0; t.bg_top_g = 36.0; t.bg_top_b = 40.0; t.bg_top_a = 0.86;
+        t.bg_bot_r = 20.0; t.bg_bot_g = 22.0; t.bg_bot_b = 26.0; t.bg_bot_a = 0.92;
+        ar = 148.0; ag = 163.0; ab = 184.0;
+    } else if (theme_id == 2) {
+        t.is_light = 0;
+        t.bg_top_r = 18.0; t.bg_top_g = 26.0; t.bg_top_b = 44.0; t.bg_top_a = 0.86;
+        t.bg_bot_r = 11.0; t.bg_bot_g = 15.0; t.bg_bot_b = 26.0; t.bg_bot_a = 0.92;
+        ar = 96.0; ag = 165.0; ab = 250.0;
+    } else if (theme_id == 3) {
+        t.is_light = 0;
+        t.bg_top_r = 42.0; t.bg_top_g = 28.0; t.bg_top_b = 16.0; t.bg_top_a = 0.86;
+        t.bg_bot_r = 22.0; t.bg_bot_g = 15.0; t.bg_bot_b = 10.0; t.bg_bot_a = 0.92;
+        ar = 245.0; ag = 158.0; ab = 11.0;
+    } else if (theme_id == 4) {
+        t.is_light = 0;
+        t.bg_top_r = 16.0; t.bg_top_g = 36.0; t.bg_top_b = 28.0; t.bg_top_a = 0.86;
+        t.bg_bot_r = 10.0; t.bg_bot_g = 20.0; t.bg_bot_b = 16.0; t.bg_bot_a = 0.92;
+        ar = 52.0; ag = 211.0; ab = 153.0;
+    } else if (theme_id == 5) {
+        t.is_light = 1;
+        t.bg_top_r = 250.0; t.bg_top_g = 248.0; t.bg_top_b = 248.0; t.bg_top_a = 0.88;
+        t.bg_bot_r = 236.0; t.bg_bot_g = 234.0; t.bg_bot_b = 238.0; t.bg_bot_a = 0.94;
+        ar = 212.0; ag = 54.0; ab = 68.0;
+    } else {
+        t.is_light = 0;
+        t.bg_top_r = 44.0; t.bg_top_g = 14.0; t.bg_top_b = 19.0; t.bg_top_a = 0.84;
+        t.bg_bot_r = 20.0; t.bg_bot_g = 10.0; t.bg_bot_b = 12.0; t.bg_bot_a = 0.90;
+        ar = 224.0; ag = 72.0; ab = 86.0;
+    }
+
+    if (has_bg) {
+        CGFloat br = (CGFloat)((bg_rgb >> 16) & 0xFFu);
+        CGFloat bg = (CGFloat)((bg_rgb >> 8) & 0xFFu);
+        CGFloat bb = (CGFloat)(bg_rgb & 0xFFu);
+        CGFloat lum = 0.299 * br + 0.587 * bg + 0.114 * bb;
+        t.is_light = (lum > 160.0) ? 1 : 0;
+        t.bg_top_r = br; t.bg_top_g = bg; t.bg_top_b = bb; t.bg_top_a = t.is_light ? 0.88 : 0.86;
+        CGFloat dark_mul = t.is_light ? 0.92 : 0.55;
+        t.bg_bot_r = br * dark_mul; t.bg_bot_g = bg * dark_mul; t.bg_bot_b = bb * dark_mul; t.bg_bot_a = t.is_light ? 0.94 : 0.92;
+    }
+    if (has_accent) {
+        ar = (CGFloat)((accent_rgb >> 16) & 0xFFu);
+        ag = (CGFloat)((accent_rgb >> 8) & 0xFFu);
+        ab = (CGFloat)(accent_rgb & 0xFFu);
+    }
+    bc_theme_apply_text(&t);
+    bc_theme_apply_accent(&t, ar, ag, ab);
+    g_theme = t;
+    g_theme_ready = 1;
+}
+
+static void bc_ensure_theme(void) {
+    if (!g_theme_ready) {
+        bc_compute_theme(0, 0, 0, 0, 0);
+    }
+}
+
 static NSImage *bc_droplet_image(CGFloat size, NSColor *fillColor) {
     NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(size, size)];
     [img lockFocus];
@@ -172,6 +377,14 @@ static NSImage *bc_droplet_image(CGFloat size, NSColor *fillColor) {
 }
 
 static NSString *bc_symbol_for_cmd(NSString *target) {
+    if ([target isEqualToString:@"open config"]) return @"slider.horizontal.3";
+    if ([target isEqualToString:@"reload config"]) return @"arrow.clockwise";
+    if ([target hasPrefix:@"open:"]) {
+        NSString *rest = [target substringFromIndex:5];
+        if ([rest containsString:@"://"]) return @"globe";
+        return @"folder";
+    }
+    if ([target hasPrefix:@"shell:"]) return @"terminal";
     if ([target containsString:@"search files"]) return @"folder.badge.magnifyingglass";
     if ([target containsString:@"left half"]) return @"rectangle.lefthalf.filled";
     if ([target containsString:@"right half"]) return @"rectangle.righthalf.filled";
@@ -265,7 +478,8 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 @implementation BloodCastDropletView
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSImage *img = bc_droplet_image(20.0, bc_rgba(224, 72, 86, 1.0));
+    bc_ensure_theme();
+    NSImage *img = bc_droplet_image(20.0, bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0));
     [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
 }
 @end
@@ -335,37 +549,53 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 }
 
 - (void)applySelected:(BOOL)selected kind:(uint8_t)kind {
+    bc_ensure_theme();
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
+    CGFloat rowW = self.bounds.size.width > 100.0 ? self.bounds.size.width : (g_panel_w - 20.0);
+    self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
+    self.iconBg.layer.backgroundColor = bc_rgba(g_theme.cmd_bg_r, g_theme.cmd_bg_g, g_theme.cmd_bg_b, g_theme.cmd_bg_a).CGColor;
+    self.returnHint.textColor = bc_rgba(g_theme.hint_r, g_theme.hint_g, g_theme.hint_b, g_theme.hint_a);
+    self.returnHint.frame = NSMakeRect(rowW - 36.0, 13, 24, 16);
     if (selected) {
-        self.layer.backgroundColor = bc_rgba(196, 40, 56, 0.25).CGColor;
-        self.layer.borderColor = bc_rgba(232, 76, 90, 0.44).CGColor;
+        self.layer.backgroundColor = bc_rgba(g_theme.row_bg_r, g_theme.row_bg_g, g_theme.row_bg_b, g_theme.row_bg_a).CGColor;
+        self.layer.borderColor = bc_rgba(g_theme.row_bdr_r, g_theme.row_bdr_g, g_theme.row_bdr_b, g_theme.row_bdr_a).CGColor;
         self.layer.borderWidth = 1.0;
         self.accentBar.hidden = NO;
-        self.titleLabel.textColor = bc_rgba(255, 246, 246, 1.0);
-        self.pathLabel.textColor = bc_rgba(232, 194, 198, 0.72);
+        self.titleLabel.textColor = bc_rgba(g_theme.txt_pri_r, g_theme.txt_pri_g, g_theme.txt_pri_b, g_theme.txt_pri_a);
+        self.pathLabel.textColor = bc_rgba(g_theme.txt_path_sel_r, g_theme.txt_path_sel_g, g_theme.txt_path_sel_b, g_theme.txt_path_sel_a);
         self.returnHint.hidden = NO;
     } else {
         self.layer.backgroundColor = NSColor.clearColor.CGColor;
         self.layer.borderWidth = 0.0;
         self.accentBar.hidden = YES;
-        self.titleLabel.textColor = bc_rgba(236, 222, 224, 0.92);
-        self.pathLabel.textColor = bc_rgba(210, 172, 176, 0.50);
+        self.titleLabel.textColor = bc_rgba(g_theme.txt_sec_r, g_theme.txt_sec_g, g_theme.txt_sec_b, g_theme.txt_sec_a);
+        self.pathLabel.textColor = bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, g_theme.txt_mut_a);
         self.returnHint.hidden = YES;
     }
     if (hasPath) {
-        self.titleLabel.frame = NSMakeRect(52, 12, 290, 20);
-        self.pathLabel.frame = selected ? NSMakeRect(348, 13, 232, 17) : NSMakeRect(348, 13, 256, 17);
+        CGFloat avail = rowW - 64.0;
+        CGFloat titleW = floor(avail * 0.52);
+        CGFloat pathX = 52.0 + titleW + 8.0;
+        CGFloat rightPad = selected ? 38.0 : 14.0;
+        CGFloat pathW = rowW - pathX - rightPad;
+        if (pathW < 80.0) pathW = 80.0;
+        self.titleLabel.frame = NSMakeRect(52, 12, titleW, 20);
+        self.pathLabel.frame = NSMakeRect(pathX, 13, pathW, 17);
         self.pathLabel.hidden = NO;
     } else {
-        self.titleLabel.frame = NSMakeRect(52, 12, 520, 20);
+        CGFloat titleW = rowW - 96.0;
+        if (titleW < 160.0) titleW = 160.0;
+        self.titleLabel.frame = NSMakeRect(52, 12, titleW, 20);
         self.pathLabel.hidden = YES;
     }
     self.iconBg.hidden = !isCmd;
     if (isCmd) {
         self.iconView.frame = NSMakeRect(20, 12, 18, 18);
         if (@available(macOS 11.0, *)) {
-            self.iconView.contentTintColor = selected ? bc_rgba(255, 168, 176, 1.0) : bc_rgba(226, 118, 128, 0.90);
+            self.iconView.contentTintColor = selected
+                ? bc_rgba(g_theme.cmd_tint_sel_r, g_theme.cmd_tint_sel_g, g_theme.cmd_tint_sel_b, g_theme.cmd_tint_sel_a)
+                : bc_rgba(g_theme.cmd_tint_r, g_theme.cmd_tint_g, g_theme.cmd_tint_b, g_theme.cmd_tint_a);
         }
     } else {
         self.iconView.frame = NSMakeRect(16, 8, 26, 26);
@@ -407,13 +637,14 @@ static void bc_position_panel_for_height(CGFloat totalH) {
         return;
     }
     NSRect vf = targetScreen.visibleFrame;
-    CGFloat x = floor(vf.origin.x + (vf.size.width - BC_PANEL_W) * 0.5);
+    CGFloat pw = g_panel_w;
+    CGFloat x = floor(vf.origin.x + (vf.size.width - pw) * 0.5);
     CGFloat topAnchor = vf.origin.y + vf.size.height * 0.80;
     CGFloat y = floor(topAnchor - totalH);
     if (y < vf.origin.y + 40.0) {
         y = vf.origin.y + 40.0;
     }
-    [g_panel setFrame:NSMakeRect(x, y, BC_PANEL_W, totalH) display:YES];
+    [g_panel setFrame:NSMakeRect(x, y, pw, totalH) display:YES];
 
     NSView *cv = g_panel.contentView;
     if (g_tint_view != nil) {
@@ -424,14 +655,14 @@ static void bc_position_panel_for_height(CGFloat totalH) {
         [CATransaction setDisableActions:YES];
         g_bg_gradient.frame = cv.bounds;
         if (g_top_sheen != nil) {
-            g_top_sheen.frame = NSMakeRect(24, totalH - 1.5, BC_PANEL_W - 48, 1.5);
+            g_top_sheen.frame = NSMakeRect(24, totalH - 1.5, pw - 48, 1.5);
         }
         [CATransaction commit];
     }
 
     CGFloat headerY = totalH - BC_HEADER_H;
-    g_search_field.frame = NSMakeRect(48, headerY + 13, BC_PANEL_W - 68, 30);
-    g_divider_top.frame = NSMakeRect(16, headerY, BC_PANEL_W - 32, 1);
+    g_search_field.frame = NSMakeRect(48, headerY + 13, pw - 68, 30);
+    g_divider_top.frame = NSMakeRect(16, headerY, pw - 32, 1);
 
     if (g_droplet_view != nil) {
         g_droplet_view.frame = NSMakeRect(18, headerY + 19, 20, 20);
@@ -442,13 +673,14 @@ static void bc_position_panel_for_height(CGFloat totalH) {
         BloodCastRowView *rv = g_row_views[i];
         if (i < g_result_count) {
             CGFloat ry = listTop - (CGFloat)(i + 1) * BC_ROW_H;
-            rv.frame = NSMakeRect(10, ry, BC_PANEL_W - 20, BC_ROW_H);
+            rv.frame = NSMakeRect(10, ry, pw - 20, BC_ROW_H);
             rv.hidden = NO;
         } else {
             rv.hidden = YES;
         }
     }
-    g_empty_label.frame = NSMakeRect(20, 18, BC_PANEL_W - 40, 22);
+    g_empty_label.frame = NSMakeRect(20, 18, pw - 40, 22);
+    bc_refresh_selection_visuals();
 }
 
 static void bc_capture_prev_app(void) {
@@ -475,7 +707,8 @@ static void bc_show_panel(void) {
     [g_panel makeFirstResponder:g_search_field];
     NSText *editor = [g_panel fieldEditor:YES forObject:g_search_field];
     if ([editor isKindOfClass:[NSTextView class]]) {
-        [(NSTextView *)editor setInsertionPointColor:bc_rgba(235, 78, 92, 1.0)];
+        bc_ensure_theme();
+        [(NSTextView *)editor setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
     }
     bc_emit_event(BC_EV_SHOW, 0);
 }
@@ -539,6 +772,10 @@ static void bc_toggle_panel(void) {
         }
         if (ch == 'r' || ch == 'R') {
             bc_emit_event(BC_EV_REFRESH, 0);
+            return YES;
+        }
+        if (ch == ',') {
+            bc_emit_event(BC_EV_OPEN_CONFIG, 0);
             return YES;
         }
         if (ch == 'y' || ch == 'Y') {
@@ -655,6 +892,11 @@ static void bc_toggle_panel(void) {
     bc_emit_event(BC_EV_REFRESH, 0);
 }
 
+- (void)menuEditConfig:(id)sender {
+    (void)sender;
+    bc_emit_event(BC_EV_OPEN_CONFIG, 0);
+}
+
 - (void)menuQuit:(id)sender {
     (void)sender;
     atomic_store(&g_should_stop, 1);
@@ -700,9 +942,204 @@ static dispatch_source_t bc_install_signal(int sig) {
     return src;
 }
 
+static void bc_update_status_bar_visuals(void) {
+    if (g_status_item == nil) return;
+    bc_ensure_theme();
+    NSString *suffix = g_hotkey_label.length > 0 ? [NSString stringWithFormat:@" (%@)", g_hotkey_label] : @"";
+    if (g_status_item.button != nil) {
+        NSImage *icon = bc_droplet_image(16.0, bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0));
+        icon.template = NO;
+        g_status_item.button.image = icon;
+        g_status_item.button.toolTip = [NSString stringWithFormat:@"BloodCast%@", suffix];
+    }
+    if (g_open_menu_item != nil) {
+        g_open_menu_item.title = [NSString stringWithFormat:@"Open%@", suffix];
+    }
+}
+
+static void bc_apply_theme_to_views(void) {
+    if (g_panel == nil) return;
+    bc_ensure_theme();
+    g_panel.appearance = [NSAppearance appearanceNamed:(g_theme.is_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+    if (g_vev != nil) {
+        g_vev.material = g_theme.is_light ? NSVisualEffectMaterialPopover : NSVisualEffectMaterialHUDWindow;
+        g_vev.layer.borderColor = bc_rgba(g_theme.border_r, g_theme.border_g, g_theme.border_b, g_theme.border_a).CGColor;
+    }
+    if (g_bg_gradient != nil) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        g_bg_gradient.colors = @[
+            (__bridge id)bc_rgba(g_theme.bg_top_r, g_theme.bg_top_g, g_theme.bg_top_b, g_theme.bg_top_a).CGColor,
+            (__bridge id)bc_rgba(g_theme.bg_bot_r, g_theme.bg_bot_g, g_theme.bg_bot_b, g_theme.bg_bot_a).CGColor,
+        ];
+        if (g_top_sheen != nil) {
+            g_top_sheen.colors = @[
+                (__bridge id)bc_rgba(g_theme.sheen_r, g_theme.sheen_g, g_theme.sheen_b, 0.0).CGColor,
+                (__bridge id)bc_rgba(g_theme.sheen_r, g_theme.sheen_g, g_theme.sheen_b, g_theme.sheen_a).CGColor,
+                (__bridge id)bc_rgba(g_theme.sheen_r, g_theme.sheen_g, g_theme.sheen_b, 0.0).CGColor,
+            ];
+        }
+        [CATransaction commit];
+    }
+    if (g_divider_top != nil) {
+        g_divider_top.layer.backgroundColor = bc_rgba(g_theme.div_r, g_theme.div_g, g_theme.div_b, g_theme.div_a).CGColor;
+    }
+    if (g_search_field != nil) {
+        g_search_field.textColor = bc_rgba(g_theme.txt_pri_r, g_theme.txt_pri_g, g_theme.txt_pri_b, g_theme.txt_pri_a);
+        NSString *ph = [NSString stringWithUTF8String:g_cfg_placeholder] ?: @"BloodCast";
+        g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
+            initWithString:ph
+                attributes:@{
+                    NSForegroundColorAttributeName: bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, g_theme.is_light ? 0.55 : 0.44),
+                    NSFontAttributeName: [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular],
+                }];
+        NSText *editor = g_search_field.currentEditor;
+        if ([editor isKindOfClass:[NSTextView class]]) {
+            [(NSTextView *)editor setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
+        }
+    }
+    if (g_empty_label != nil) {
+        g_empty_label.textColor = bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, g_theme.txt_mut_a);
+    }
+    if (g_droplet_view != nil) {
+        [g_droplet_view setNeedsDisplay:YES];
+    }
+    bc_position_panel_for_height(g_panel.frame.size.height);
+    bc_update_status_bar_visuals();
+}
+
+static int bc_lookup_keycode(const char *k, UInt32 *out_code, NSString **out_label) {
+    static const struct { const char *name; UInt32 code; const char *label; } map[] = {
+        { "space", kVK_Space, "Space" },
+        { "return", kVK_Return, "↩" },
+        { "tab", kVK_Tab, "⇥" },
+        { "escape", kVK_Escape, "⎋" },
+        { "a", kVK_ANSI_A, "A" }, { "b", kVK_ANSI_B, "B" }, { "c", kVK_ANSI_C, "C" },
+        { "d", kVK_ANSI_D, "D" }, { "e", kVK_ANSI_E, "E" }, { "f", kVK_ANSI_F, "F" },
+        { "g", kVK_ANSI_G, "G" }, { "h", kVK_ANSI_H, "H" }, { "i", kVK_ANSI_I, "I" },
+        { "j", kVK_ANSI_J, "J" }, { "k", kVK_ANSI_K, "K" }, { "l", kVK_ANSI_L, "L" },
+        { "m", kVK_ANSI_M, "M" }, { "n", kVK_ANSI_N, "N" }, { "o", kVK_ANSI_O, "O" },
+        { "p", kVK_ANSI_P, "P" }, { "q", kVK_ANSI_Q, "Q" }, { "r", kVK_ANSI_R, "R" },
+        { "s", kVK_ANSI_S, "S" }, { "t", kVK_ANSI_T, "T" }, { "u", kVK_ANSI_U, "U" },
+        { "v", kVK_ANSI_V, "V" }, { "w", kVK_ANSI_W, "W" }, { "x", kVK_ANSI_X, "X" },
+        { "y", kVK_ANSI_Y, "Y" }, { "z", kVK_ANSI_Z, "Z" },
+        { "0", kVK_ANSI_0, "0" }, { "1", kVK_ANSI_1, "1" }, { "2", kVK_ANSI_2, "2" },
+        { "3", kVK_ANSI_3, "3" }, { "4", kVK_ANSI_4, "4" }, { "5", kVK_ANSI_5, "5" },
+        { "6", kVK_ANSI_6, "6" }, { "7", kVK_ANSI_7, "7" }, { "8", kVK_ANSI_8, "8" },
+        { "9", kVK_ANSI_9, "9" },
+        { "f1", kVK_F1, "F1" }, { "f2", kVK_F2, "F2" }, { "f3", kVK_F3, "F3" },
+        { "f4", kVK_F4, "F4" }, { "f5", kVK_F5, "F5" }, { "f6", kVK_F6, "F6" },
+        { "f7", kVK_F7, "F7" }, { "f8", kVK_F8, "F8" }, { "f9", kVK_F9, "F9" },
+        { "f10", kVK_F10, "F10" }, { "f11", kVK_F11, "F11" }, { "f12", kVK_F12, "F12" },
+        { "/", kVK_ANSI_Slash, "/" }, { ".", kVK_ANSI_Period, "." }, { ",", kVK_ANSI_Comma, "," },
+        { ";", kVK_ANSI_Semicolon, ";" }, { "'", kVK_ANSI_Quote, "'" },
+        { "[", kVK_ANSI_LeftBracket, "[" }, { "]", kVK_ANSI_RightBracket, "]" },
+        { "\\", kVK_ANSI_Backslash, "\\" }, { "-", kVK_ANSI_Minus, "-" },
+        { "=", kVK_ANSI_Equal, "=" }, { "`", kVK_ANSI_Grave, "`" },
+        { NULL, 0, NULL }
+    };
+    for (int i = 0; map[i].name != NULL; i++) {
+        if (strcmp(k, map[i].name) == 0) {
+            *out_code = map[i].code;
+            *out_label = [NSString stringWithUTF8String:map[i].label];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int bc_parse_hotkey_spec(const char *spec, UInt32 *out_code, UInt32 *out_mods, NSString **out_label) {
+    char copy[64];
+    if (spec == NULL || spec[0] == '\0' || strlen(spec) >= sizeof(copy)) return -1;
+    strcpy(copy, spec);
+    UInt32 mods = 0;
+    UInt32 code = 0;
+    NSString *key_label = nil;
+    char *saveptr = NULL;
+    for (char *tok = strtok_r(copy, "+", &saveptr); tok != NULL; tok = strtok_r(NULL, "+", &saveptr)) {
+        if (strcmp(tok, "cmd") == 0) mods |= cmdKey;
+        else if (strcmp(tok, "opt") == 0) mods |= optionKey;
+        else if (strcmp(tok, "ctrl") == 0) mods |= controlKey;
+        else if (strcmp(tok, "shift") == 0) mods |= shiftKey;
+        else {
+            if (key_label != nil || bc_lookup_keycode(tok, &code, &key_label) != 0) return -1;
+        }
+    }
+    if (mods == 0 || key_label == nil) return -1;
+    NSMutableString *lbl = [NSMutableString string];
+    if (mods & controlKey) [lbl appendString:@"⌃"];
+    if (mods & optionKey) [lbl appendString:@"⌥"];
+    if (mods & shiftKey) [lbl appendString:@"⇧"];
+    if (mods & cmdKey) [lbl appendString:@"⌘"];
+    [lbl appendString:key_label];
+    *out_code = code;
+    *out_mods = mods;
+    *out_label = lbl;
+    return 0;
+}
+
+static void bc_register_configured_hotkey(int force) {
+    if (!force && strcmp(g_cfg_hotkey, g_active_hotkey) == 0 && !g_hotkey_is_fallback &&
+        (g_hotkey_ref != NULL || strcmp(g_cfg_hotkey, "none") == 0)) {
+        return;
+    }
+    if (g_hotkey_ref != NULL) {
+        UnregisterEventHotKey(g_hotkey_ref);
+        g_hotkey_ref = NULL;
+    }
+    g_hotkey_is_fallback = 0;
+    strncpy(g_active_hotkey, g_cfg_hotkey, sizeof(g_active_hotkey) - 1);
+    g_active_hotkey[sizeof(g_active_hotkey) - 1] = '\0';
+
+    EventHotKeyID hk_id;
+    hk_id.signature = 'BCST';
+    hk_id.id = 1;
+
+    if (strcmp(g_cfg_hotkey, "none") == 0) {
+        g_hotkey_label = @"";
+        bc_update_status_bar_visuals();
+        return;
+    }
+    if (g_cfg_hotkey[0] == '\0') {
+        OSStatus reg = RegisterEventHotKey(kVK_Space, cmdKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
+        if (reg == noErr) {
+            g_hotkey_label = @"⌘Space";
+        } else {
+            fprintf(stderr, "bloodcast: Cmd+Space unavailable (status=%d); falling back to Option+Space\n", (int)reg);
+            reg = RegisterEventHotKey(kVK_Space, optionKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
+            if (reg == noErr) {
+                g_hotkey_label = @"⌥Space";
+                g_hotkey_is_fallback = 1;
+            } else {
+                g_hotkey_label = @"";
+                fprintf(stderr, "bloodcast: Option+Space unavailable too (status=%d); use menu bar icon\n", (int)reg);
+            }
+        }
+        bc_update_status_bar_visuals();
+        return;
+    }
+    UInt32 code = 0, mods = 0;
+    NSString *lbl = @"";
+    if (bc_parse_hotkey_spec(g_cfg_hotkey, &code, &mods, &lbl) != 0) {
+        fprintf(stderr, "bloodcast: invalid hotkey '%s'; use menu bar icon\n", g_cfg_hotkey);
+        g_hotkey_label = @"";
+        bc_update_status_bar_visuals();
+        return;
+    }
+    OSStatus reg = RegisterEventHotKey(code, mods, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
+    if (reg == noErr) {
+        g_hotkey_label = lbl;
+    } else {
+        g_hotkey_label = @"";
+        fprintf(stderr, "bloodcast: hotkey '%s' unavailable (status=%d); use menu bar icon\n", g_cfg_hotkey, (int)reg);
+    }
+    bc_update_status_bar_visuals();
+}
+
 static void bc_build_panel(void) {
+    bc_ensure_theme();
     CGFloat initH = BC_HEADER_H + BC_LIST_PAD * 2 + BC_ROW_H * BC_MAX_RESULTS;
-    g_panel = [[BloodCastPanel alloc] initWithContentRect:NSMakeRect(0, 0, BC_PANEL_W, initH)
+    g_panel = [[BloodCastPanel alloc] initWithContentRect:NSMakeRect(0, 0, g_panel_w, initH)
                                                 styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
@@ -713,18 +1150,16 @@ static void bc_build_panel(void) {
     g_panel.hasShadow = YES;
     g_panel.hidesOnDeactivate = NO;
     g_panel.movableByWindowBackground = YES;
-    g_panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     g_panel.delegate = g_delegate;
 
-    NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, BC_PANEL_W, initH)];
-    vev.material = NSVisualEffectMaterialHUDWindow;
+    NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, g_panel_w, initH)];
     vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     vev.state = NSVisualEffectStateActive;
     vev.wantsLayer = YES;
     vev.layer.cornerRadius = 16.0;
     vev.layer.masksToBounds = YES;
     vev.layer.borderWidth = 1.0;
-    vev.layer.borderColor = bc_rgba(220, 62, 74, 0.36).CGColor;
+    g_vev = vev;
 
     g_tint_view = [[NSView alloc] initWithFrame:vev.bounds];
     g_tint_view.wantsLayer = YES;
@@ -732,21 +1167,12 @@ static void bc_build_panel(void) {
 
     g_bg_gradient = [CAGradientLayer layer];
     g_bg_gradient.frame = g_tint_view.bounds;
-    g_bg_gradient.colors = @[
-        (__bridge id)bc_rgba(44, 14, 19, 0.84).CGColor,
-        (__bridge id)bc_rgba(20, 10, 12, 0.90).CGColor,
-    ];
     g_bg_gradient.startPoint = CGPointMake(0.5, 1.0);
     g_bg_gradient.endPoint = CGPointMake(0.5, 0.0);
     [g_tint_view.layer addSublayer:g_bg_gradient];
 
     g_top_sheen = [CAGradientLayer layer];
-    g_top_sheen.frame = NSMakeRect(24, initH - 1.5, BC_PANEL_W - 48, 1.5);
-    g_top_sheen.colors = @[
-        (__bridge id)bc_rgba(236, 74, 88, 0.0).CGColor,
-        (__bridge id)bc_rgba(236, 74, 88, 0.55).CGColor,
-        (__bridge id)bc_rgba(236, 74, 88, 0.0).CGColor,
-    ];
+    g_top_sheen.frame = NSMakeRect(24, initH - 1.5, g_panel_w - 48, 1.5);
     g_top_sheen.startPoint = CGPointMake(0.0, 0.5);
     g_top_sheen.endPoint = CGPointMake(1.0, 0.5);
     [g_tint_view.layer addSublayer:g_top_sheen];
@@ -754,29 +1180,21 @@ static void bc_build_panel(void) {
     g_droplet_view = [[BloodCastDropletView alloc] initWithFrame:NSMakeRect(18, initH - 39, 20, 20)];
     [vev addSubview:g_droplet_view];
 
-    g_search_field = [[NSTextField alloc] initWithFrame:NSMakeRect(48, initH - 45, BC_PANEL_W - 68, 30)];
+    g_search_field = [[NSTextField alloc] initWithFrame:NSMakeRect(48, initH - 45, g_panel_w - 68, 30)];
     g_search_field.bordered = NO;
     g_search_field.drawsBackground = NO;
     g_search_field.focusRingType = NSFocusRingTypeNone;
     g_search_field.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular];
-    g_search_field.textColor = bc_rgba(250, 240, 240, 1.0);
-    g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
-        initWithString:@"BloodCast"
-            attributes:@{
-                NSForegroundColorAttributeName: bc_rgba(224, 174, 178, 0.42),
-                NSFontAttributeName: [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular],
-            }];
     g_search_field.delegate = g_delegate;
     [vev addSubview:g_search_field];
 
-    g_divider_top = [[NSView alloc] initWithFrame:NSMakeRect(16, initH - BC_HEADER_H, BC_PANEL_W - 32, 1)];
+    g_divider_top = [[NSView alloc] initWithFrame:NSMakeRect(16, initH - BC_HEADER_H, g_panel_w - 32, 1)];
     g_divider_top.wantsLayer = YES;
-    g_divider_top.layer.backgroundColor = bc_rgba(218, 60, 74, 0.22).CGColor;
     [vev addSubview:g_divider_top];
 
     g_row_views = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
-        BloodCastRowView *rv = [[BloodCastRowView alloc] initWithFrame:NSMakeRect(10, 0, BC_PANEL_W - 20, BC_ROW_H) rowIndex:i];
+        BloodCastRowView *rv = [[BloodCastRowView alloc] initWithFrame:NSMakeRect(10, 0, g_panel_w - 20, BC_ROW_H) rowIndex:i];
         rv.hidden = YES;
         [vev addSubview:rv];
         [g_row_views addObject:rv];
@@ -784,33 +1202,29 @@ static void bc_build_panel(void) {
 
     g_empty_label = [NSTextField labelWithString:@"No matches"];
     g_empty_label.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    g_empty_label.textColor = bc_rgba(214, 174, 178, 0.50);
     g_empty_label.alignment = NSTextAlignmentCenter;
     g_empty_label.hidden = YES;
     [vev addSubview:g_empty_label];
 
     g_panel.contentView = vev;
-    bc_position_panel_for_height(initH);
+    bc_apply_theme_to_views();
 }
 
 static void bc_setup_status_bar(void) {
     g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-    NSString *suffix = g_hotkey_label.length > 0 ? [NSString stringWithFormat:@" (%@)", g_hotkey_label] : @"";
-    if (g_status_item.button != nil) {
-        NSImage *icon = bc_droplet_image(16.0, bc_rgba(224, 68, 82, 1.0));
-        icon.template = NO;
-        g_status_item.button.image = icon;
-        g_status_item.button.toolTip = [NSString stringWithFormat:@"BloodCast%@", suffix];
-    }
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"BloodCast"];
-    NSString *openTitle = [NSString stringWithFormat:@"Open%@", suffix];
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:openTitle action:@selector(menuOpen:) keyEquivalent:@""];
+    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(menuOpen:) keyEquivalent:@""];
     openItem.target = g_delegate;
+    g_open_menu_item = openItem;
     [menu addItem:openItem];
 
     NSMenuItem *refItem = [[NSMenuItem alloc] initWithTitle:@"Refresh" action:@selector(menuRefresh:) keyEquivalent:@""];
     refItem.target = g_delegate;
     [menu addItem:refItem];
+
+    NSMenuItem *cfgItem = [[NSMenuItem alloc] initWithTitle:@"Edit Config…" action:@selector(menuEditConfig:) keyEquivalent:@","];
+    cfgItem.target = g_delegate;
+    [menu addItem:cfgItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -819,6 +1233,227 @@ static void bc_setup_status_bar(void) {
     [menu addItem:quitItem];
 
     g_status_item.menu = menu;
+    bc_update_status_bar_visuals();
+}
+
+void bc_ui_apply_config(
+    const uint8_t *hotkey_ptr,
+    size_t hotkey_len,
+    uint32_t theme_id,
+    uint32_t accent_rgb,
+    uint32_t has_accent,
+    uint32_t bg_rgb,
+    uint32_t has_bg,
+    const uint8_t *placeholder_ptr,
+    size_t placeholder_len,
+    uint32_t panel_width
+) {
+    @autoreleasepool {
+        size_t hlen = hotkey_ptr != NULL ? hotkey_len : 0;
+        if (hlen >= sizeof(g_cfg_hotkey)) hlen = sizeof(g_cfg_hotkey) - 1;
+        if (hlen > 0) memcpy(g_cfg_hotkey, hotkey_ptr, hlen);
+        g_cfg_hotkey[hlen] = '\0';
+
+        size_t plen = placeholder_ptr != NULL ? placeholder_len : 0;
+        if (plen == 0) {
+            strcpy(g_cfg_placeholder, "BloodCast");
+        } else {
+            plen = bc_utf8_truncate_len((const char *)placeholder_ptr, plen, sizeof(g_cfg_placeholder) - 1);
+            memcpy(g_cfg_placeholder, placeholder_ptr, plen);
+            g_cfg_placeholder[plen] = '\0';
+        }
+
+        uint32_t pw = panel_width;
+        if (pw < 480) pw = 480;
+        if (pw > 960) pw = 960;
+        g_panel_w = (CGFloat)pw;
+
+        bc_compute_theme(theme_id, accent_rgb, has_accent, bg_rgb, has_bg);
+        if (g_initialized) {
+            bc_apply_theme_to_views();
+            bc_register_configured_hotkey(0);
+        }
+    }
+}
+
+void bc_ui_set_walk_config(
+    uint32_t use_defaults,
+    uint64_t walk_sig,
+    const uint8_t *folders_ptr,
+    size_t folders_len,
+    const uint8_t *skips_ptr,
+    size_t skips_len
+) {
+    pthread_mutex_lock(&g_files_mu);
+    g_walk_use_defaults = (use_defaults != 0) ? 1 : 0;
+    g_walk_sig = walk_sig;
+    size_t flen = (folders_ptr != NULL) ? folders_len : 0;
+    if (flen >= sizeof(g_walk_folders_buf)) flen = sizeof(g_walk_folders_buf) - 1;
+    if (flen > 0) memcpy(g_walk_folders_buf, folders_ptr, flen);
+    g_walk_folders_buf[flen] = '\0';
+
+    size_t slen = (skips_ptr != NULL) ? skips_len : 0;
+    if (slen >= sizeof(g_walk_skips_buf)) slen = sizeof(g_walk_skips_buf) - 1;
+    if (slen > 0) memcpy(g_walk_skips_buf, skips_ptr, slen);
+    g_walk_skips_buf[slen] = '\0';
+    pthread_mutex_unlock(&g_files_mu);
+}
+
+static void bc_arm_config_file_watch(void);
+
+static void bc_schedule_config_changed(void) {
+    uint64_t gen = ++g_cfg_debounce_gen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (gen == g_cfg_debounce_gen && !atomic_load(&g_should_stop)) {
+            bc_arm_config_file_watch();
+            g_config_changed_flag = 1;
+            bc_wake_app();
+        }
+    });
+}
+
+static void bc_arm_config_file_watch(void) {
+    if (g_cfg_watch_dir[0] == '\0' || atomic_load(&g_should_stop)) {
+        return;
+    }
+    char file_path[4096];
+    int n = snprintf(file_path, sizeof(file_path), "%s/config.tsv", g_cfg_watch_dir);
+    if (n <= 0 || (size_t)n >= sizeof(file_path)) {
+        return;
+    }
+    struct stat st;
+    if (stat(file_path, &st) != 0) {
+        if (g_cfg_file_watch_src != nil) {
+            dispatch_source_cancel(g_cfg_file_watch_src);
+            g_cfg_file_watch_src = nil;
+        }
+        g_cfg_file_ino = 0;
+        g_cfg_file_dev = 0;
+        return;
+    }
+    if (g_cfg_file_watch_src != nil && g_cfg_file_ino == st.st_ino && g_cfg_file_dev == st.st_dev) {
+        return;
+    }
+    int ffd = open(file_path, O_EVTONLY | O_CLOEXEC);
+    if (ffd < 0) {
+        return;
+    }
+    if (g_cfg_file_watch_src != nil) {
+        dispatch_source_cancel(g_cfg_file_watch_src);
+        g_cfg_file_watch_src = nil;
+    }
+    dispatch_source_t fsrc = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE,
+        (uintptr_t)ffd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE,
+        dispatch_get_main_queue()
+    );
+    if (fsrc == nil) {
+        close(ffd);
+        g_cfg_file_ino = 0;
+        g_cfg_file_dev = 0;
+        return;
+    }
+    g_cfg_file_ino = st.st_ino;
+    g_cfg_file_dev = st.st_dev;
+    dispatch_source_set_event_handler(fsrc, ^{
+        unsigned long flags = dispatch_source_get_data(fsrc);
+        if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+            if (g_cfg_file_watch_src == fsrc) {
+                dispatch_source_cancel(fsrc);
+                g_cfg_file_watch_src = nil;
+                g_cfg_file_ino = 0;
+                g_cfg_file_dev = 0;
+            }
+        }
+        bc_schedule_config_changed();
+    });
+    dispatch_source_set_cancel_handler(fsrc, ^{
+        close(ffd);
+    });
+    g_cfg_file_watch_src = fsrc;
+    dispatch_resume(fsrc);
+}
+
+void bc_ui_watch_config(const uint8_t *dir_ptr, size_t dir_len) {
+    if (dir_ptr == NULL || dir_len == 0 || dir_len >= sizeof(g_cfg_watch_dir) || atomic_load(&g_should_stop)) {
+        return;
+    }
+    char dir[4096];
+    memcpy(dir, dir_ptr, dir_len);
+    dir[dir_len] = '\0';
+    if (g_cfg_watch_src != nil && strcmp(g_cfg_watch_dir, dir) == 0) {
+        bc_arm_config_file_watch();
+        return;
+    }
+    int fd = open(dir, O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    if (g_cfg_watch_src != nil) {
+        dispatch_source_cancel(g_cfg_watch_src);
+        g_cfg_watch_src = nil;
+    }
+    if (g_cfg_file_watch_src != nil) {
+        dispatch_source_cancel(g_cfg_file_watch_src);
+        g_cfg_file_watch_src = nil;
+        g_cfg_file_ino = 0;
+        g_cfg_file_dev = 0;
+    }
+    memcpy(g_cfg_watch_dir, dir, dir_len + 1);
+    dispatch_source_t src = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE,
+        (uintptr_t)fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_EXTEND,
+        dispatch_get_main_queue()
+    );
+    if (src == nil) {
+        close(fd);
+        g_cfg_watch_dir[0] = '\0';
+        return;
+    }
+    dispatch_source_set_event_handler(src, ^{
+        unsigned long flags = dispatch_source_get_data(src);
+        if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+            if (g_cfg_watch_src == src) {
+                dispatch_source_cancel(src);
+                g_cfg_watch_src = nil;
+                g_cfg_watch_dir[0] = '\0';
+            }
+        }
+        bc_schedule_config_changed();
+    });
+    dispatch_source_set_cancel_handler(src, ^{
+        close(fd);
+    });
+    g_cfg_watch_src = src;
+    dispatch_resume(src);
+    bc_arm_config_file_watch();
+}
+
+uint64_t bc_ui_config_stamp(const uint8_t *path_ptr, size_t path_len) {
+    if (path_ptr == NULL || path_len == 0 || path_len >= 4096) {
+        return 0;
+    }
+    char path[4096];
+    memcpy(path, path_ptr, path_len);
+    path[path_len] = '\0';
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return 0;
+    }
+    uint64_t vals[4] = {
+        (uint64_t)st.st_mtimespec.tv_sec,
+        (uint64_t)st.st_mtimespec.tv_nsec,
+        (uint64_t)st.st_size,
+        (uint64_t)st.st_ino,
+    };
+    uint64_t h = 14695981039346656037ULL;
+    const uint8_t *p = (const uint8_t *)vals;
+    for (size_t i = 0; i < sizeof(vals); i++) {
+        h = (h ^ (uint64_t)p[i]) * 1099511628211ULL;
+    }
+    return h == 0 ? 1ULL : h;
 }
 
 uint32_t bc_is_app_bundle(void) {
@@ -873,24 +1508,8 @@ int32_t bc_ui_init(uint32_t open_immediately) {
             return (int32_t)st;
         }
 
-        EventHotKeyID hk_id;
-        hk_id.signature = 'BCST';
-        hk_id.id = 1;
-        OSStatus reg = RegisterEventHotKey(kVK_Space, cmdKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
-        if (reg == noErr) {
-            g_hotkey_label = @"⌘Space";
-        } else {
-            fprintf(stderr, "bloodcast: Cmd+Space unavailable (status=%d); falling back to Option+Space\n", (int)reg);
-            reg = RegisterEventHotKey(kVK_Space, optionKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
-            if (reg == noErr) {
-                g_hotkey_label = @"⌥Space";
-            } else {
-                g_hotkey_label = @"";
-                fprintf(stderr, "bloodcast: Option+Space unavailable too (status=%d); use menu bar icon\n", (int)reg);
-            }
-        }
-
         bc_setup_status_bar();
+        bc_register_configured_hotkey(1);
 
         g_sigterm_src = bc_install_signal(SIGTERM);
         g_sigint_src = bc_install_signal(SIGINT);
@@ -917,7 +1536,7 @@ int32_t bc_ui_wait_event(
     if (atomic_load(&g_should_stop)) {
         return 0;
     }
-    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag && !g_recent_ready_flag) {
+    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag && !g_recent_ready_flag && !g_config_changed_flag) {
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
                                              untilDate:[NSDate distantFuture]
@@ -937,6 +1556,10 @@ int32_t bc_ui_wait_event(
             out_ev->kind = g_pending_event;
             out_ev->row_index = g_pending_row;
             g_has_pending_event = 0;
+        } else if (g_config_changed_flag) {
+            out_ev->kind = BC_EV_CONFIG_CHANGED;
+            out_ev->row_index = 0;
+            g_config_changed_flag = 0;
         } else if (g_recent_ready_flag) {
             out_ev->kind = BC_EV_RECENT_READY;
             out_ev->row_index = 0;
@@ -1071,6 +1694,87 @@ int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
         NSURL *url = [NSURL fileURLWithPath:path];
         BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
         return ok ? 0 : -3;
+    }
+}
+
+int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
+    if (target_ptr == NULL || target_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *raw = [[NSString alloc] initWithBytes:target_ptr length:target_len encoding:NSUTF8StringEncoding];
+        if (raw == nil || raw.length == 0) {
+            return -2;
+        }
+        NSURL *url = nil;
+        if ([raw isEqualToString:@"~"] || [raw hasPrefix:@"~/"]) {
+            NSString *home = NSHomeDirectory();
+            NSString *expanded = [raw isEqualToString:@"~"] ? home : [home stringByAppendingString:[raw substringFromIndex:1]];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
+                return -2;
+            }
+            url = [NSURL fileURLWithPath:expanded];
+        } else if ([raw hasPrefix:@"/"]) {
+            if (![[NSFileManager defaultManager] fileExistsAtPath:raw]) {
+                return -2;
+            }
+            url = [NSURL fileURLWithPath:raw];
+        } else {
+            url = [NSURL URLWithString:raw];
+            if (url == nil || url.scheme.length == 0) {
+                return -2;
+            }
+        }
+        BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
+        return ok ? 0 : -3;
+    }
+}
+
+int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
+    if (cmd_ptr == NULL || cmd_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *script = [[NSString alloc] initWithBytes:cmd_ptr length:cmd_len encoding:NSUTF8StringEncoding];
+        if (script == nil || script.length == 0) {
+            return -2;
+        }
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+        task.arguments = @[@"-c", script];
+        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+        task.standardInput = devNull;
+        task.standardOutput = devNull;
+        task.standardError = devNull;
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) {
+            return -3;
+        }
+        return 0;
+    }
+}
+
+int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
+    if (path_ptr == NULL || path_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
+        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            return -2;
+        }
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        task.arguments = @[@"-t", path];
+        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+        task.standardInput = devNull;
+        task.standardOutput = devNull;
+        task.standardError = devNull;
+        NSError *err = nil;
+        if (![task launchAndReturnError:&err]) {
+            return -3;
+        }
+        return 0;
     }
 }
 
@@ -1351,11 +2055,29 @@ static const char *BC_PKG_EXTS[] = {
     ".pages", ".numbers", ".key", ".appex", ".xpc", NULL
 };
 
-static int bc_is_skip_dir(const char *name) {
+static int bc_is_skip_dir_ex(const char *name, const char *const *extra_skips, int n_extra_skips) {
     for (int i = 0; BC_SKIP_DIRS[i] != NULL; i++) {
         if (strcmp(name, BC_SKIP_DIRS[i]) == 0) return 1;
     }
+    for (int i = 0; i < n_extra_skips; i++) {
+        if (strcmp(name, extra_skips[i]) == 0) return 1;
+    }
     return 0;
+}
+
+static int bc_split_lines_inplace(char *buf, const char **out, int max_out) {
+    int n = 0;
+    char *p = buf;
+    while (*p != '\0' && n < max_out) {
+        char *nl = strchr(p, '\n');
+        if (nl != NULL) *nl = '\0';
+        if (*p != '\0') {
+            out[n++] = p;
+        }
+        if (nl == NULL) break;
+        p = nl + 1;
+    }
+    return n;
 }
 
 static int bc_is_media_library(const char *name, size_t len) {
@@ -1414,7 +2136,7 @@ typedef struct {
     uint8_t stat_depth;
 } bc_bfs_item_t;
 
-static void bc_write_files_cache_bg(const char *home, size_t hlen, const uint8_t *blob, size_t blob_len) {
+static void bc_write_files_cache_bg(const char *home, size_t hlen, uint64_t walk_sig, const uint8_t *blob, size_t blob_len) {
     if (home == NULL || hlen == 0 || blob == NULL || blob_len < 4) return;
     char d1[4096], d2[4096], d3[4096], final_p[4096], tmp_p[4096];
     if (snprintf(d1, sizeof(d1), "%.*s/.local", (int)hlen, home) >= (int)sizeof(d1)) return;
@@ -1435,10 +2157,11 @@ static void bc_write_files_cache_bg(const char *home, size_t hlen, const uint8_t
     }
     if (fd < 0) return;
 
-    static const uint8_t hdr[8] = { 'B', 'C', 'F', 'I', 1, 0, 0, 0 };
+    uint8_t hdr[16] = { 'B', 'C', 'F', 'I', 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    memcpy(hdr + 8, &walk_sig, 8);
     int ok = 1;
-    ssize_t w0 = write(fd, hdr, 8);
-    if (w0 != 8) ok = 0;
+    ssize_t w0 = write(fd, hdr, 16);
+    if (w0 != 16) ok = 0;
     size_t off = 0;
     while (ok && off < blob_len) {
         ssize_t w = write(fd, blob + off, blob_len - off);
@@ -1454,6 +2177,22 @@ static void bc_write_files_cache_bg(const char *home, size_t hlen, const uint8_t
 
 static void bc_run_file_walk(const char *home) {
     if (home == NULL || home[0] == '\0') return;
+
+    int use_defaults = 1;
+    uint64_t walk_sig = 0;
+    char folders_copy[8192];
+    char skips_copy[4096];
+    pthread_mutex_lock(&g_files_mu);
+    use_defaults = g_walk_use_defaults;
+    walk_sig = g_walk_sig;
+    memcpy(folders_copy, g_walk_folders_buf, sizeof(folders_copy));
+    memcpy(skips_copy, g_walk_skips_buf, sizeof(skips_copy));
+    pthread_mutex_unlock(&g_files_mu);
+
+    const char *extra_folders[32];
+    const char *extra_skips[64];
+    int n_extra_folders = bc_split_lines_inplace(folders_copy, extra_folders, 32);
+    int n_extra_skips = bc_split_lines_inplace(skips_copy, extra_skips, 64);
 
     bc_blob_t blob = { NULL, 0, 0 };
     if (bc_blob_reserve(&blob, 262144) != 0) return;
@@ -1481,45 +2220,136 @@ static void bc_run_file_walk(const char *home) {
         { NULL, 0, 0 }
     };
 
-    int root_fds[16];
+    int root_fds[64];
     int n_root_fds = 0;
+    struct { dev_t dev; ino_t ino; } root_ids[64];
+    int n_root_ids = 0;
     const uint32_t MAX_ENTRIES = 100000;
 
     size_t home_len_s = strlen(home);
     while (home_len_s > 1 && home[home_len_s - 1] == '/') {
         home_len_s--;
     }
-    int home_fd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (home_fd < 0) {
-        free(q);
-        free(blob.data);
-        return;
-    }
-    root_fds[n_root_fds++] = home_fd;
-    if (bc_blob_push_rec(&blob, 0xFFFFFFFFu, 0, 1, 0, home, (uint16_t)home_len_s) != 0) {
-        close(home_fd);
-        free(q);
-        free(blob.data);
-        return;
-    }
-    count = 1;
-    char *home_rel = strdup("");
-    if (home_rel != NULL) {
-        q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, home_rel, 0, 1, 0 };
+
+    int home_fd = -1;
+    if (use_defaults) {
+        home_fd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (home_fd < 0) {
+            free(q);
+            free(blob.data);
+            return;
+        }
+        root_fds[n_root_fds++] = home_fd;
+        struct stat hst;
+        if (fstat(home_fd, &hst) == 0 && n_root_ids < 64) {
+            root_ids[n_root_ids].dev = hst.st_dev;
+            root_ids[n_root_ids].ino = hst.st_ino;
+            n_root_ids++;
+        }
+        if (bc_blob_push_rec(&blob, 0xFFFFFFFFu, 0, 1, 0, home, (uint16_t)home_len_s) != 0) {
+            close(home_fd);
+            free(q);
+            free(blob.data);
+            return;
+        }
+        count = 1;
+        char *home_rel = strdup("");
+        if (home_rel != NULL) {
+            q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, home_rel, 0, 1, 0 };
+        }
+
+        for (int r = 0; roots[r].sub != NULL && count < MAX_ENTRIES && n_root_fds < 64; r++) {
+            int is_direct_child = (strchr(roots[r].sub, '/') == NULL);
+            if (is_direct_child && bc_is_skip_dir_ex(roots[r].sub, extra_skips, n_extra_skips)) continue;
+            char full[4096];
+            int n = snprintf(full, sizeof(full), "%.*s/%s", (int)home_len_s, home, roots[r].sub);
+            if (n <= 0 || (size_t)n >= sizeof(full)) continue;
+            int rfd = openat(home_fd, roots[r].sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+            if (rfd < 0) continue;
+            struct stat rst;
+            if (fstat(rfd, &rst) == 0) {
+                int dup_id = 0;
+                for (int ri = 0; ri < n_root_ids; ri++) {
+                    if (root_ids[ri].dev == rst.st_dev && root_ids[ri].ino == rst.st_ino) { dup_id = 1; break; }
+                }
+                if (dup_id) { close(rfd); continue; }
+                if (n_root_ids < 64) {
+                    root_ids[n_root_ids].dev = rst.st_dev;
+                    root_ids[n_root_ids].ino = rst.st_ino;
+                    n_root_ids++;
+                }
+            }
+            root_fds[n_root_fds++] = rfd;
+
+            uint32_t root_idx = count;
+            if (is_direct_child) {
+                if (bc_blob_push_rec(&blob, 0u, 1, 1, 0, roots[r].sub, (uint16_t)strlen(roots[r].sub)) != 0) break;
+            } else {
+                if (bc_blob_push_rec(&blob, 0xFFFFFFFFu, 0, 1, 0, full, (uint16_t)n) != 0) break;
+            }
+            count++;
+            if (q_tail == q_cap) {
+                size_t ncap = q_cap * 2;
+                bc_bfs_item_t *nq = (bc_bfs_item_t *)realloc(q, ncap * sizeof(bc_bfs_item_t));
+                if (nq == NULL) break;
+                q = nq;
+                q_cap = ncap;
+            }
+            char *rrel = strdup("");
+            if (rrel == NULL) break;
+            q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
+        }
     }
 
-    for (int r = 0; roots[r].sub != NULL && count < MAX_ENTRIES; r++) {
+    int extra_roots_added = 0;
+    for (int ef = 0; ef < n_extra_folders && count < MAX_ENTRIES && n_root_fds < 64; ef++) {
+        const char *spec = extra_folders[ef];
         char full[4096];
-        int n = snprintf(full, sizeof(full), "%.*s/%s", (int)home_len_s, home, roots[r].sub);
+        int n = 0;
+        if (spec[0] == '~' && spec[1] == '\0') {
+            n = snprintf(full, sizeof(full), "%.*s", (int)home_len_s, home);
+        } else if (spec[0] == '~' && spec[1] == '/') {
+            n = snprintf(full, sizeof(full), "%.*s/%s", (int)home_len_s, home, spec + 2);
+        } else if (spec[0] == '/') {
+            n = snprintf(full, sizeof(full), "%s", spec);
+        } else {
+            continue;
+        }
         if (n <= 0 || (size_t)n >= sizeof(full)) continue;
-        int rfd = openat(home_fd, roots[r].sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+        while (n > 1 && full[n - 1] == '/') full[--n] = '\0';
+
+        int direct_under_home = 0;
+        const char *sub_name = NULL;
+        if (use_defaults && home_fd >= 0 && (size_t)n > home_len_s + 1 &&
+            strncmp(full, home, home_len_s) == 0 && full[home_len_s] == '/' &&
+            strchr(full + home_len_s + 1, '/') == NULL) {
+            direct_under_home = 1;
+            sub_name = full + home_len_s + 1;
+        }
+
+        int rfd = direct_under_home
+            ? openat(home_fd, sub_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            : open(full, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (rfd < 0) continue;
+        struct stat rst;
+        if (fstat(rfd, &rst) == 0) {
+            int dup_id = 0;
+            for (int ri = 0; ri < n_root_ids; ri++) {
+                if (root_ids[ri].dev == rst.st_dev && root_ids[ri].ino == rst.st_ino) { dup_id = 1; break; }
+            }
+            if (dup_id) { close(rfd); continue; }
+            if (n_root_ids < 64) {
+                root_ids[n_root_ids].dev = rst.st_dev;
+                root_ids[n_root_ids].ino = rst.st_ino;
+                n_root_ids++;
+            }
+        }
         root_fds[n_root_fds++] = rfd;
+        extra_roots_added = 1;
 
         uint32_t root_idx = count;
-        int is_direct_child = (strchr(roots[r].sub, '/') == NULL);
-        if (is_direct_child) {
-            if (bc_blob_push_rec(&blob, 0u, 1, 1, 0, roots[r].sub, (uint16_t)strlen(roots[r].sub)) != 0) break;
+        if (direct_under_home) {
+            if (bc_blob_push_rec(&blob, 0u, 1, 1, 0, sub_name, (uint16_t)strlen(sub_name)) != 0) break;
         } else {
             if (bc_blob_push_rec(&blob, 0xFFFFFFFFu, 0, 1, 0, full, (uint16_t)n) != 0) break;
         }
@@ -1533,7 +2363,7 @@ static void bc_run_file_walk(const char *home) {
         }
         char *rrel = strdup("");
         if (rrel == NULL) break;
-        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
+        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, direct_under_home ? 1 : 0, 5, 2 };
     }
 
     while (q_head < q_tail && count < MAX_ENTRIES && !atomic_load(&g_should_stop)) {
@@ -1575,16 +2405,34 @@ static void bc_run_file_walk(const char *home) {
 
             uint8_t is_dir = 0;
             uint64_t mtime = 0;
+            int have_st = 0;
+            struct stat st;
             if (de->d_type == DT_DIR) {
                 is_dir = 1;
             } else if (de->d_type == DT_UNKNOWN) {
-                struct stat st;
                 if (fstatat(dirfd(dir), nm, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                    have_st = 1;
                     is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
                     if (st.st_mtime > 0) mtime = (uint64_t)st.st_mtime;
                 }
             }
-            if (is_dir && bc_is_skip_dir(nm)) continue;
+            if (is_dir && bc_is_skip_dir_ex(nm, extra_skips, n_extra_skips)) continue;
+            if (is_dir && extra_roots_added) {
+                if (!have_st && fstatat(dirfd(dir), nm, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                    have_st = 1;
+                    if (st.st_mtime > 0) mtime = (uint64_t)st.st_mtime;
+                }
+                if (have_st) {
+                    int is_other_root = 0;
+                    for (int ri = 0; ri < n_root_ids; ri++) {
+                        if (root_ids[ri].dev == st.st_dev && root_ids[ri].ino == st.st_ino) {
+                            is_other_root = 1;
+                            break;
+                        }
+                    }
+                    if (is_other_root) continue;
+                }
+            }
 
             int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
             if (mtime == 0 && cur.depth < cur.stat_depth && !bc_is_media_library(nm, nlen)) {
@@ -1649,7 +2497,7 @@ static void bc_run_file_walk(const char *home) {
         return;
     }
     memcpy(blob.data, &count, 4);
-    bc_write_files_cache_bg(home, home_len_s, blob.data, blob.len);
+    bc_write_files_cache_bg(home, home_len_s, walk_sig, blob.data, blob.len);
 
     int published = 0;
     pthread_mutex_lock(&g_files_mu);
@@ -1783,9 +2631,17 @@ static uint64_t bc_scan_recent_dirs(const char *home_ptr, size_t home_len, uint8
     }
     count = 1;
 
+    char skips_copy[4096];
+    pthread_mutex_lock(&g_files_mu);
+    memcpy(skips_copy, g_walk_skips_buf, sizeof(skips_copy));
+    pthread_mutex_unlock(&g_files_mu);
+    const char *extra_skips[64];
+    int n_extra_skips = bc_split_lines_inplace(skips_copy, extra_skips, 64);
+
     static const char *SUBS[] = { "Downloads", "Desktop", NULL };
     const uint32_t MAX_PER_DIR = 900;
     for (int s = 0; SUBS[s] != NULL && !atomic_load(&g_should_stop); s++) {
+        if (bc_is_skip_dir_ex(SUBS[s], extra_skips, n_extra_skips)) continue;
         size_t dir_cap = (s == 0) ? (buf_cap / 2) : buf_cap;
         int dfd = openat(home_fd, SUBS[s], O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
         if (dfd < 0) continue;
@@ -1821,7 +2677,7 @@ static uint64_t bc_scan_recent_dirs(const char *home_ptr, size_t home_len, uint8
             } else if (de->d_type == DT_DIR) {
                 is_dir = 1;
             }
-            if (is_dir && bc_is_skip_dir(nm)) continue;
+            if (is_dir && bc_is_skip_dir_ex(nm, extra_skips, n_extra_skips)) continue;
             int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
             if (bc_is_media_library(nm, nlen)) mtime = 0;
             uint8_t stored_dir = (is_dir && !is_pkg) ? 1 : 0;
@@ -1951,6 +2807,19 @@ void bc_ui_shutdown(void) {
         RemoveEventHandler(g_event_handler);
         g_event_handler = NULL;
     }
+    if (g_cfg_file_watch_src != nil) {
+        dispatch_source_cancel(g_cfg_file_watch_src);
+        g_cfg_file_watch_src = nil;
+        g_cfg_file_ino = 0;
+        g_cfg_file_dev = 0;
+    }
+    if (g_cfg_watch_src != nil) {
+        dispatch_source_cancel(g_cfg_watch_src);
+        g_cfg_watch_src = nil;
+        g_cfg_watch_dir[0] = '\0';
+    }
+    strcpy(g_active_hotkey, "__unset__");
+    g_hotkey_is_fallback = 0;
     if (g_sigterm_src != nil) {
         dispatch_source_cancel(g_sigterm_src);
         g_sigterm_src = nil;

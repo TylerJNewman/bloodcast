@@ -7,7 +7,7 @@ BloodCast is a fast macOS launcher and Spotlight-free file search written in [Bl
 - Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, and local frecency (`~/.local/state/bloodcast/frecency.tsv`).
 - Searches user files when you type `>` (or choose `Search Files`) using a background walker that caches to `~/.local/state/bloodcast/files.bin` (`0600`) and refreshes `Desktop` and `Downloads` asynchronously on open. Supports slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and acronyms (`> lphl`).
 - Browses any directory live when you type `~/` or `/`.
-- Includes built-in window tiling commands, `Cmd+Y` Quick Look previews, and Finder reveal, with zero network requests.
+- Includes built-in window tiling commands, `Cmd+Y` Quick Look previews, Finder reveal, and live-reloaded user config (`~/.config/bloodcast/config.tsv`) for themes, hotkeys, extra folders, and custom commands, with zero network requests.
 
 ## Basic metrics
 
@@ -27,12 +27,21 @@ In UI mode across 69k real files, `>` file search runs at `34 us` median (`2-5 u
 
 Requires Apple Silicon and macOS 15 or later.
 
-### Prebuilt release zip
+### Homebrew Cask (recommended)
 
-Download `BloodCast-v0.2.2-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
+Clears the Gatekeeper quarantine attribute automatically (no manual `xattr` step):
 
 ```bash
-unzip BloodCast-v0.2.2-macos-arm64.zip -d ~/Applications/
+brew tap TylerJNewman/bloodcast https://github.com/TylerJNewman/bloodcast
+brew install --cask TylerJNewman/bloodcast/bloodcast
+```
+
+### Prebuilt release zip
+
+Download `BloodCast-v0.3.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
+
+```bash
+unzip BloodCast-v0.3.0-macos-arm64.zip -d ~/Applications/
 xattr -dr com.apple.quarantine ~/Applications/BloodCast.app
 open ~/Applications/BloodCast.app
 ```
@@ -51,6 +60,36 @@ cd bloodcast
 
 To use `Cmd+Space` when Spotlight already holds it, disable Show Spotlight search under System Settings, Keyboard, Keyboard Shortcuts, Spotlight. Window commands require Accessibility permission under System Settings, Privacy & Security, Accessibility.
 
+## Customize
+
+Press `Cmd+,` in BloodCast, run `Edit Config`, or choose **Edit Config...** from the menu bar icon. BloodCast creates a commented `~/.config/bloodcast/config.tsv` and opens it in your default text editor. Saving the file applies changes automatically (or press `Cmd+R`):
+
+```tsv
+# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none
+hotkey	opt+space
+
+# Theme preset: blood (default), slate, midnight, amber, emerald, light
+theme	slate
+
+# Optional hex color overrides (#RRGGBB)
+# accent	#60a5fa
+# bg	#121a2c
+
+# Search box placeholder and panel width in pixels (480 to 960)
+placeholder	Launch
+width	680
+
+# Extra folders to index for `>` file search, and extra directory names to skip
+folder	~/Work
+skip	.venv
+# default_folders	off
+
+# Custom commands (tab-separated): open (URL or path) or shell
+cmd	GitHub	open	https://github.com
+cmd	Notes	open	~/Documents/Notes
+cmd	Sleep Display	shell	pmset displaysleepnow
+```
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -65,7 +104,8 @@ To use `Cmd+Space` when Spotlight already holds it, disable Show Spotlight searc
 | `Cmd+Return` or `Cmd+Shift+O` | Reveal in Finder |
 | `Cmd+Shift+C` | Copy path |
 | `Cmd+1` to `Cmd+8` | Jump to row |
-| `Cmd+R` | Refresh apps and files |
+| `Cmd+R` | Refresh apps, files, and config |
+| `Cmd+,` | Edit config (`~/.config/bloodcast/config.tsv`) |
 | `Esc` / `Cmd+Q` | Clear or close / Quit |
 
 ## License

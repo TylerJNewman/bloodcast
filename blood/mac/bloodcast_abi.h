@@ -16,6 +16,8 @@ enum {
     BC_EV_FILES_READY = 8,
     BC_EV_QUICKLOOK = 9,
     BC_EV_RECENT_READY = 10,
+    BC_EV_CONFIG_CHANGED = 11,
+    BC_EV_OPEN_CONFIG = 12,
 };
 
 typedef struct {
@@ -25,6 +27,28 @@ typedef struct {
 } bc_ui_event_t;
 
 uint32_t bc_is_app_bundle(void);
+void bc_ui_apply_config(
+    const uint8_t *hotkey_ptr,
+    size_t hotkey_len,
+    uint32_t theme_id,
+    uint32_t accent_rgb,
+    uint32_t has_accent,
+    uint32_t bg_rgb,
+    uint32_t has_bg,
+    const uint8_t *placeholder_ptr,
+    size_t placeholder_len,
+    uint32_t panel_width
+);
+void bc_ui_set_walk_config(
+    uint32_t use_defaults,
+    uint64_t walk_sig,
+    const uint8_t *folders_ptr,
+    size_t folders_len,
+    const uint8_t *skips_ptr,
+    size_t skips_len
+);
+void bc_ui_watch_config(const uint8_t *dir_ptr, size_t dir_len);
+uint64_t bc_ui_config_stamp(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_init(uint32_t open_immediately);
 int32_t bc_ui_wait_event(
     uint8_t *query_buf,
@@ -45,6 +69,9 @@ void bc_ui_hide(void);
 void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len);
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len);
+int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len);
+int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len);
+int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len);

@@ -131,6 +131,24 @@ pub struct UiEvent {
 
 extern service MacUI {
     fn is_app_bundle() -> u32 = "bc_is_app_bundle";
+    fn apply_config(
+        hotkey: [u8],
+        theme_id: u32,
+        accent_rgb: u32,
+        has_accent: u32,
+        bg_rgb: u32,
+        has_bg: u32,
+        placeholder: [u8],
+        panel_width: u32,
+    ) = "bc_ui_apply_config";
+    fn set_walk_config(
+        use_defaults: u32,
+        walk_sig: u64,
+        folders: [u8],
+        skips: [u8],
+    ) = "bc_ui_set_walk_config";
+    fn watch_config(dir: [u8]) = "bc_ui_watch_config";
+    fn config_stamp(path: [u8]) -> u64 = "bc_ui_config_stamp";
     fn init(open_immediately: u32) -> i32 = "bc_ui_init";
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
@@ -140,6 +158,9 @@ extern service MacUI {
     fn set_query(query: [u8]) = "bc_ui_set_query";
     fn open_app(path: [u8]) -> i32 = "bc_ui_open_app";
     fn open_path(path: [u8]) -> i32 = "bc_ui_open_path";
+    fn open_url(target: [u8]) -> i32 = "bc_ui_open_url";
+    fn run_shell_cmd(cmd: [u8]) -> i32 = "bc_ui_run_shell_cmd";
+    fn open_text_file(path: [u8]) -> i32 = "bc_ui_open_text_file";
     fn reveal_path(path: [u8]) -> i32 = "bc_ui_reveal_path";
     fn quicklook_path(path: [u8]) -> i32 = "bc_ui_quicklook_path";
     fn copy_text(text: [u8]) -> i32 = "bc_ui_copy_text";
@@ -150,6 +171,26 @@ extern service MacUI {
     fn recent_start(home: [u8]) = "bc_ui_recent_start";
     fn recent_copy(mut buf: [u8]) -> u64 = "bc_ui_recent_copy";
     fn shutdown() = "bc_ui_shutdown";
+}
+
+pub struct CustomCmd {
+    name: str,
+    action: str,
+}
+
+pub struct Config {
+    hotkey: str,
+    theme: str,
+    has_accent: bool,
+    accent_rgb: u32,
+    has_bg: bool,
+    bg_rgb: u32,
+    placeholder: str,
+    panel_width: u32,
+    default_folders: bool,
+    extra_folders: Vec<str>,
+    extra_skips: Vec<str>,
+    commands: Vec<CustomCmd>,
 }
 
 pub struct FileIndex {
@@ -1537,7 +1578,492 @@ priv fn push_cmd(
     append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 1u8, name, target, boost)
 }
 
-priv fn load_live_index(home: str, boosts: BoostLookup) -> Index needs { std.sys.Fs } {
+pub fn default_config() -> Config {
+    Config {
+        hotkey: "",
+        theme: "blood",
+        has_accent: false,
+        accent_rgb: 0u32,
+        has_bg: false,
+        bg_rgb: 0u32,
+        placeholder: "BloodCast",
+        panel_width: 640u32,
+        default_folders: true,
+        extra_folders: Vec.new<str>(),
+        extra_skips: Vec.new<str>(),
+        commands: Vec.new<CustomCmd>(),
+    }
+}
+
+pub fn default_config_dir(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".config/bloodcast")
+}
+
+pub fn default_config_path(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".config/bloodcast/config.tsv")
+}
+
+pub fn default_config_template() -> str {
+    "# BloodCast configuration (~/.config/bloodcast/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in BloodCast.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tBloodCast\n# width\t640\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
+}
+
+pub fn ensure_config_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() {
+        return false
+    }
+    let _ = try {
+        ensure_parent_dir(path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)
+    match opened {
+        .Ok(fd) => {
+            let tpl = default_config_template()
+            let wr = try {
+                std.sys.Fs.write_all(fd, tpl)?
+                std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+            }
+            let cr = try std.sys.Fs.close(move fd)
+            if wr is .Err(_) || cr is .Err(_) {
+                let _ = try std.sys.Fs.remove(path)
+                return false
+            }
+            true
+        }
+        .Err(e) => e.kind is std.sys.IoKind.Exists,
+    }
+}
+
+priv fn trim_ascii_slice(b: [u8]) -> [u8] {
+    let s: u64 = 0u64
+    let e = b.len
+    while s < e && (b[s] == 32u8 || b[s] == 9u8 || b[s] == 13u8) {
+        s += 1u64
+    }
+    while e > s && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8 || b[e - 1u64] == 13u8) {
+        e -= 1u64
+    }
+    b[s..e]
+}
+
+priv fn lower_ascii_str(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0u64
+    while i < b.len {
+        out.push_byte(to_lower_ascii(b[i]))
+        i += 1u64
+    }
+    (try out.into_str()).ok() ?? ""
+}
+
+pub fn parse_hex_color(raw: str) -> Option<u32> {
+    let b = trim_ascii_slice(raw)
+    let s = if b.len > 0u64 && b[0] == 35u8 { b[1u64..b.len] } else { b }
+    if s.len == 6u64 {
+        let h0 = parse_hex_nibble(s[0])?
+        let h1 = parse_hex_nibble(s[1])?
+        let h2 = parse_hex_nibble(s[2])?
+        let h3 = parse_hex_nibble(s[3])?
+        let h4 = parse_hex_nibble(s[4])?
+        let h5 = parse_hex_nibble(s[5])?
+        return .Some((h0 << 20u32) | (h1 << 16u32) | (h2 << 12u32) | (h3 << 8u32) | (h4 << 4u32) | h5)
+    }
+    if s.len == 3u64 {
+        let r = parse_hex_nibble(s[0])?
+        let g = parse_hex_nibble(s[1])?
+        let bl = parse_hex_nibble(s[2])?
+        let rr = (r << 4u32) | r
+        let gg = (g << 4u32) | g
+        let bb = (bl << 4u32) | bl
+        return .Some((rr << 16u32) | (gg << 8u32) | bb)
+    }
+    .None
+}
+
+priv fn utf8_slice_to_str(b: [u8]) -> Option<str> {
+    let buf = std.bytes.Bytes.with_capacity(b.len)
+    buf.push_bytes(b)
+    (try buf.into_str()).ok()
+}
+
+priv fn normalize_hotkey_key(k: str) -> Option<str> {
+    if k == "space" || k == "tab" || k == "return" || k == "escape" {
+        return .Some(k.clone())
+    }
+    if k == "enter" {
+        return .Some("return")
+    }
+    if k == "esc" {
+        return .Some("escape")
+    }
+    if k == "f1" || k == "f2" || k == "f3" || k == "f4" || k == "f5" || k == "f6" ||
+       k == "f7" || k == "f8" || k == "f9" || k == "f10" || k == "f11" || k == "f12" {
+        return .Some(k.clone())
+    }
+    let kb: [u8] = k
+    if kb.len == 1u64 {
+        let c = kb[0]
+        if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) ||
+           c == 47u8 || c == 46u8 || c == 44u8 || c == 59u8 || c == 39u8 ||
+           c == 91u8 || c == 93u8 || c == 92u8 || c == 45u8 || c == 61u8 || c == 96u8 {
+            return .Some(k.clone())
+        }
+    }
+    .None
+}
+
+pub fn normalize_hotkey_spec(raw: str) -> Option<str> {
+    let trimmed = trim_ascii_slice(raw)
+    if trimmed.len == 0u64 {
+        return .None
+    }
+    let low = lower_ascii_str(trimmed)
+    if low == "none" || low == "off" {
+        return .Some("none")
+    }
+    let parts = low.split("+")
+    let has_ctrl = false
+    let has_opt = false
+    let has_shift = false
+    let has_cmd = false
+    let key = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let tok_b = trim_ascii_slice(parts[i])
+        if tok_b.len == 0u64 {
+            return .None
+        }
+        let tok = utf8_slice_to_str(tok_b) ?? ""
+        if tok == "cmd" || tok == "command" || tok == "meta" || tok == "super" {
+            has_cmd = true
+        } else if tok == "opt" || tok == "option" || tok == "alt" {
+            has_opt = true
+        } else if tok == "ctrl" || tok == "control" {
+            has_ctrl = true
+        } else if tok == "shift" {
+            has_shift = true
+        } else {
+            if !key.is_empty() {
+                return .None
+            }
+            if normalize_hotkey_key(tok) is .Some(nk) {
+                key = nk
+            } else {
+                return .None
+            }
+        }
+        i += 1u64
+    }
+    if key.is_empty() || (!has_ctrl && !has_opt && !has_shift && !has_cmd) {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    if has_ctrl { out.push_str("ctrl+") }
+    if has_opt { out.push_str("opt+") }
+    if has_shift { out.push_str("shift+") }
+    if has_cmd { out.push_str("cmd+") }
+    out.push_str(key)
+    .Some((try out.into_str()).ok() ?? "")
+}
+
+pub fn theme_id_of(theme: str) -> u32 {
+    if theme == "slate" { 1u32 }
+    else if theme == "midnight" { 2u32 }
+    else if theme == "amber" { 3u32 }
+    else if theme == "emerald" { 4u32 }
+    else if theme == "light" { 5u32 }
+    else { 0u32 }
+}
+
+priv fn is_valid_theme(t: str) -> bool {
+    t == "blood" || t == "slate" || t == "midnight" || t == "amber" || t == "emerald" || t == "light"
+}
+
+priv fn has_disallowed_config_ctrl(b: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < b.len {
+        let c = b[i]
+        if (c < 32u8 && c != 9u8) || c == 127u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn normalize_folder_entry(raw: str) -> Option<str> {
+    let b = trim_ascii_slice(raw)
+    if b.len == 0u64 || b.len > 1024u64 || has_control_bytes(b) {
+        return .None
+    }
+    let valid_start = b[0] == 47u8 || (b[0] == 126u8 && (b.len == 1u64 || b[1] == 47u8))
+    if !valid_start {
+        return .None
+    }
+    let end = b.len
+    while end > 1u64 && b[end - 1u64] == 47u8 {
+        if end == 2u64 && b[0] == 126u8 {
+            break
+        }
+        end -= 1u64
+    }
+    let clean = b[0u64..end]
+    if clean.len == 2u64 && clean[0] == 126u8 && clean[1] == 47u8 {
+        return .Some("~")
+    }
+    utf8_slice_to_str(clean)
+}
+
+priv fn vec_contains_str(xs: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn upsert_custom_cmd(mut cmds: Vec<CustomCmd>, name: str, action: str) {
+    let i: u64 = 0u64
+    while i < cmds.len() {
+        if cmds[i].name == name {
+            cmds[i] = CustomCmd { name: name.clone(), action: action.clone() }
+            return
+        }
+        i += 1u64
+    }
+    if cmds.len() < 256u64 {
+        cmds.push(CustomCmd { name: name.clone(), action: action.clone() })
+    }
+}
+
+priv fn looks_like_open_target(s: str) -> bool {
+    s.starts_with("https://") || s.starts_with("http://") || s.starts_with("mailto:") ||
+    s.starts_with("file://") || s.starts_with("~/") || s.starts_with("/")
+}
+
+pub fn parse_config(raw: str) -> Config {
+    let cfg = default_config()
+    let lines = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line_b = trim_ascii_slice(lines[i])
+        if line_b.len == 0u64 || line_b[0] == 35u8 || has_disallowed_config_ctrl(line_b) {
+            i += 1u64
+            continue
+        }
+        let k_end: u64 = 0u64
+        while k_end < line_b.len && line_b[k_end] != 9u8 && line_b[k_end] != 32u8 {
+            k_end += 1u64
+        }
+        let key = lower_ascii_str(line_b[0u64..k_end])
+        let v_start = k_end
+        while v_start < line_b.len && (line_b[v_start] == 9u8 || line_b[v_start] == 32u8) {
+            v_start += 1u64
+        }
+        let val_b = trim_ascii_slice(line_b[v_start..line_b.len])
+        if val_b.len == 0u64 {
+            i += 1u64
+            continue
+        }
+        if key == "hotkey" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if normalize_hotkey_spec(vs) is .Some(hk) {
+                cfg.hotkey = hk
+            }
+        } else if key == "theme" {
+            let t = lower_ascii_str(val_b)
+            if is_valid_theme(t) {
+                cfg.theme = t
+            }
+        } else if key == "accent" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if parse_hex_color(vs) is .Some(rgb) {
+                cfg.has_accent = true
+                cfg.accent_rgb = rgb
+            }
+        } else if key == "bg" || key == "background" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if parse_hex_color(vs) is .Some(rgb) {
+                cfg.has_bg = true
+                cfg.bg_rgb = rgb
+            }
+        } else if key == "placeholder" {
+            if val_b.len <= 64u64 && !has_control_bytes(val_b) {
+                if utf8_slice_to_str(val_b) is .Some(ps) {
+                    cfg.placeholder = ps
+                }
+            }
+        } else if key == "width" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if (try std.num.parse_u64(vs)).ok() is .Some(w) {
+                let clamped = if w < 480u64 { 480u64 } else if w > 960u64 { 960u64 } else { w }
+                cfg.panel_width = clamped.to_u32()
+            }
+        } else if key == "default_folders" {
+            let v = lower_ascii_str(val_b)
+            if v == "on" || v == "true" || v == "1" || v == "yes" {
+                cfg.default_folders = true
+            } else if v == "off" || v == "false" || v == "0" || v == "no" {
+                cfg.default_folders = false
+            }
+        } else if key == "folder" {
+            if cfg.extra_folders.len() < 32u64 {
+                let vs = utf8_slice_to_str(val_b) ?? ""
+                if normalize_folder_entry(vs) is .Some(fp) {
+                    if !fp.is_empty() && !vec_contains_str(cfg.extra_folders, fp) {
+                        cfg.extra_folders.push(fp)
+                    }
+                }
+            }
+        } else if key == "skip" {
+            if cfg.extra_skips.len() < 64u64 && val_b.len <= 128u64 && !has_control_bytes(val_b) {
+                let has_slash = false
+                let si: u64 = 0u64
+                while si < val_b.len {
+                    if val_b[si] == 47u8 {
+                        has_slash = true
+                        break
+                    }
+                    si += 1u64
+                }
+                if !has_slash {
+                    let sk = utf8_slice_to_str(val_b) ?? ""
+                    if !sk.is_empty() && sk != "." && sk != ".." && !vec_contains_str(cfg.extra_skips, sk) {
+                        cfg.extra_skips.push(sk)
+                    }
+                }
+            }
+        } else if key == "cmd" {
+            let t1: u64 = 0u64
+            while t1 < line_b.len && line_b[t1] != 9u8 {
+                t1 += 1u64
+            }
+            if t1 < line_b.len {
+                let t2 = t1 + 1u64
+                while t2 < line_b.len && line_b[t2] != 9u8 {
+                    t2 += 1u64
+                }
+                if t2 < line_b.len {
+                    let name_b = trim_ascii_slice(line_b[t1 + 1u64..t2])
+                    let t3 = t2 + 1u64
+                    while t3 < line_b.len && line_b[t3] != 9u8 {
+                        t3 += 1u64
+                    }
+                    if name_b.len > 0u64 && name_b.len <= 128u64 && !has_control_bytes(name_b) {
+                        let name_s = utf8_slice_to_str(name_b) ?? ""
+                        if t3 < line_b.len {
+                            let kind_b = trim_ascii_slice(line_b[t2 + 1u64..t3])
+                            let pay_b = trim_ascii_slice(line_b[t3 + 1u64..line_b.len])
+                            if pay_b.len > 0u64 && pay_b.len <= 2048u64 && !has_control_bytes(pay_b) && !name_s.is_empty() {
+                                let kind_s = lower_ascii_str(kind_b)
+                                let pay_s = utf8_slice_to_str(pay_b) ?? ""
+                                if !pay_s.is_empty() {
+                                    if kind_s == "open" || kind_s == "url" {
+                                        upsert_custom_cmd(mut cfg.commands, name_s, "open:${pay_s}")
+                                    } else if kind_s == "shell" || kind_s == "sh" || kind_s == "exec" {
+                                        upsert_custom_cmd(mut cfg.commands, name_s, "shell:${pay_s}")
+                                    }
+                                }
+                            }
+                        } else {
+                            let pay_b = trim_ascii_slice(line_b[t2 + 1u64..line_b.len])
+                            if pay_b.len > 0u64 && pay_b.len <= 2048u64 && !has_control_bytes(pay_b) && !name_s.is_empty() {
+                                let pay_s = utf8_slice_to_str(pay_b) ?? ""
+                                if looks_like_open_target(pay_s) {
+                                    upsert_custom_cmd(mut cfg.commands, name_s, "open:${pay_s}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    cfg
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } {
+    if path.is_empty() {
+        return default_config()
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return default_config(),
+        std.Malformed { .. } => return default_config(),
+    }
+    parse_config(raw)
+}
+
+pub fn walk_config_signature(cfg: Config) -> u64 {
+    if cfg.default_folders && cfg.extra_folders.is_empty() && cfg.extra_skips.is_empty() {
+        return 0u64
+    }
+    let h = fnv1a_step(14695981039346656037u64, if cfg.default_folders { "1" } else { "0" })
+    let fi: u64 = 0u64
+    while fi < cfg.extra_folders.len() {
+        h = fnv1a_step(h, "\nF:")
+        h = fnv1a_step(h, cfg.extra_folders[fi])
+        fi += 1u64
+    }
+    let si: u64 = 0u64
+    while si < cfg.extra_skips.len() {
+        h = fnv1a_step(h, "\nS:")
+        h = fnv1a_step(h, cfg.extra_skips[si])
+        si += 1u64
+    }
+    if h == 0u64 { 1u64 } else { h }
+}
+
+priv fn join_lines(xs: Vec<str>) -> str {
+    if xs.is_empty() {
+        return ""
+    }
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 24u64)
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 {
+            b.push_byte(10u8)
+        }
+        b.push_str(xs[i])
+        i += 1u64
+    }
+    (try b.into_str()).ok() ?? ""
+}
+
+priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
+    MacUI.apply_config(
+        cfg.hotkey,
+        theme_id_of(cfg.theme),
+        cfg.accent_rgb,
+        if cfg.has_accent { 1u32 } else { 0u32 },
+        cfg.bg_rgb,
+        if cfg.has_bg { 1u32 } else { 0u32 },
+        cfg.placeholder,
+        cfg.panel_width,
+    )
+    let folders_s = join_lines(cfg.extra_folders)
+    let skips_s = join_lines(cfg.extra_skips)
+    MacUI.set_walk_config(
+        if cfg.default_folders { 1u32 } else { 0u32 },
+        walk_sig,
+        folders_s,
+        skips_s,
+    )
+}
+
+priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup) -> Index needs { std.sys.Fs } {
     let names = std.bytes.Bytes.with_capacity(8192)
     let targets = std.bytes.Bytes.with_capacity(16384)
     let initials = Vec.with_capacity<u8>(1024)
@@ -1553,6 +2079,8 @@ priv fn load_live_index(home: str, boosts: BoostLookup) -> Index needs { std.sys
         scan_app_dir(std.path.join(home, "Applications"), mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
     }
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Search Files", "search files", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Edit Config", "open config", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Reload Config", "reload config", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Left Half", "left half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Right Half", "right half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top Half", "top half", boosts, mut id_scratch)
@@ -1571,6 +2099,12 @@ priv fn load_live_index(home: str, boosts: BoostLookup) -> Index needs { std.sys
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Previous Display", "move to previous display", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Close Window, Then Mission Control", "close window mission control", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Kill Process", "kill process cpu", boosts, mut id_scratch)
+    let ci: u64 = 0u64
+    while ci < cfg.commands.len() {
+        let cc = cfg.commands[ci]
+        push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, cc.name, cc.action, boosts, mut id_scratch)
+        ci += 1u64
+    }
     finalize_index(move names, move targets, move initials, move hot, move cold)
 }
 
@@ -3559,7 +4093,7 @@ priv fn default_files_cache_path(home: str) -> str {
     std.path.join(home, ".local/state/bloodcast/files.bin")
 }
 
-pub fn load_file_index_cache(path: str) -> FileIndex needs { std.sys.Fs } {
+pub fn load_file_index_cache_for(path: str, walk_sig: u64) -> FileIndex needs { std.sys.Fs } {
     if path.is_empty() {
         return empty_file_index()
     }
@@ -3571,10 +4105,27 @@ pub fn load_file_index_cache(path: str) -> FileIndex needs { std.sys.Fs } {
     if rv.len < 12u64 {
         return empty_file_index()
     }
-    if rv[0] != 66u8 || rv[1] != 67u8 || rv[2] != 70u8 || rv[3] != 73u8 || rv[4] != 1u8 || rv[5] != 0u8 || rv[6] != 0u8 || rv[7] != 0u8 {
+    if rv[0] != 66u8 || rv[1] != 67u8 || rv[2] != 70u8 || rv[3] != 73u8 || rv[5] != 0u8 || rv[6] != 0u8 || rv[7] != 0u8 {
         return empty_file_index()
     }
-    parse_file_index_blob(rv[8u64..rv.len])
+    if rv[4] == 1u8 {
+        if walk_sig != 0u64 {
+            return empty_file_index()
+        }
+        return parse_file_index_blob(rv[8u64..rv.len])
+    }
+    if rv[4] == 2u8 && rv.len >= 20u64 {
+        let sig = read_u64_le(rv, 8u64)
+        if sig != walk_sig {
+            return empty_file_index()
+        }
+        return parse_file_index_blob(rv[16u64..rv.len])
+    }
+    empty_file_index()
+}
+
+pub fn load_file_index_cache(path: str) -> FileIndex needs { std.sys.Fs } {
+    load_file_index_cache_for(path, 0u64)
 }
 
 priv fn eval_file_struct_bonus(qb: [u8], single_term: bool, name: [u8], mut init_scratch: Vec<u8>) -> i64 {
@@ -4522,6 +5073,19 @@ priv fn ingest_recent_snapshot(mut rbuf: Vec<u8>) -> Option<FileIndex> needs { M
     .Some(parse_file_index_blob(rbuf.view_of()[0u64..got]))
 }
 
+priv fn open_user_config(config_dir: str, config_path: str) -> i32 needs { std.sys.Fs, MacUI } {
+    if config_path.is_empty() {
+        return -1
+    }
+    if !ensure_config_file(config_path) {
+        return -2
+    }
+    if !config_dir.is_empty() {
+        MacUI.watch_config(config_dir)
+    }
+    MacUI.open_text_file(config_path)
+}
+
 priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
     let now_ts = wall_secs()
     let table = try {
@@ -4536,10 +5100,17 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
             return 2u8
         }
     }
+    let config_dir = default_config_dir(home)
+    let config_path = default_config_path(home)
+    let last_cfg_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+    let cfg = load_config(config_path)
+    let walk_sig = walk_config_signature(cfg)
+    apply_ui_config(cfg, walk_sig)
+
     let boosts = make_boost_lookup(table, now_ts)
-    let index = load_live_index(home, boosts)
+    let index = load_live_index(home, cfg, boosts)
     let cache_path = default_files_cache_path(home)
-    let file_index = load_file_index_cache(cache_path)
+    let file_index = load_file_index_cache_for(cache_path, walk_sig)
     let recent_index = empty_file_index()
     let recent_buf = Vec.filled<u8>(262144u64, 0u8)
     let last_refresh_ts = now_ts
@@ -4549,6 +5120,9 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     if init_rc != 0 {
         std.sys.Stdio.eprintln("bloodcast: failed to initialize macOS UI (status=${init_rc})")
         return 1u8
+    }
+    if !config_dir.is_empty() {
+        MacUI.watch_config(config_dir)
     }
     if !home.is_empty() {
         MacUI.files_start(home)
@@ -4588,18 +5162,69 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
                 }
             }
+        } else if ev.kind == 12u32 {
+            MacUI.hide()
+            let _ = open_user_config(config_dir, config_path)
+        } else if ev.kind == 11u32 {
+            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+            if !config_dir.is_empty() {
+                MacUI.watch_config(config_dir)
+            }
+            if new_stamp != last_cfg_stamp {
+                last_cfg_stamp = new_stamp
+                let prev_walk_sig = walk_sig
+                cfg = load_config(config_path)
+                walk_sig = walk_config_signature(cfg)
+                apply_ui_config(cfg, walk_sig)
+                index = load_live_index(home, cfg, boosts)
+                if walk_sig != prev_walk_sig && !home.is_empty() {
+                    file_index = empty_file_index()
+                    if cfg.default_folders {
+                        MacUI.recent_start(home)
+                    } else {
+                        recent_index = empty_file_index()
+                    }
+                    MacUI.files_start(home)
+                    last_files_ts = wall_secs()
+                }
+                render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
+            }
         } else if ev.kind == 3u32 || ev.kind == 4u32 {
             let cur_ts = wall_secs()
-            if ev.kind == 3u32 || cur_ts >= last_refresh_ts + 30u64 {
-                if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
-                    boosts = make_boost_lookup(fresh_tbl, cur_ts)
-                    index = load_live_index(home, boosts)
-                    last_refresh_ts = cur_ts
+            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+            let cfg_changed = (ev.kind == 3u32) || (new_stamp != last_cfg_stamp)
+            let walk_changed = false
+            if cfg_changed {
+                last_cfg_stamp = new_stamp
+                let prev_walk_sig = walk_sig
+                cfg = load_config(config_path)
+                walk_sig = walk_config_signature(cfg)
+                apply_ui_config(cfg, walk_sig)
+                if !config_dir.is_empty() {
+                    MacUI.watch_config(config_dir)
+                }
+                if walk_sig != prev_walk_sig {
+                    walk_changed = true
+                    file_index = empty_file_index()
+                    if !cfg.default_folders {
+                        recent_index = empty_file_index()
+                    }
                 }
             }
+            if ev.kind == 3u32 || cfg_changed || cur_ts >= last_refresh_ts + 30u64 {
+                if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
+                    boosts = make_boost_lookup(fresh_tbl, cur_ts)
+                }
+                index = load_live_index(home, cfg, boosts)
+                last_refresh_ts = cur_ts
+            }
             if !home.is_empty() {
-                MacUI.recent_start(home)
-                if ev.kind == 3u32 || cur_ts >= last_files_ts + 300u64 {
+                if cfg.default_folders {
+                    MacUI.recent_start(home)
+                } else {
+                    recent_index = empty_file_index()
+                }
+                if ev.kind == 3u32 || walk_changed || cur_ts >= last_files_ts + 300u64 {
                     MacUI.files_start(home)
                     last_files_ts = cur_ts
                 }
@@ -4638,6 +5263,9 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 let rt = rows[ridx].target.clone()
                 if rk == 0u8 || rk == 2u8 || rk == 3u8 {
                     let _ = MacUI.copy_text(rt)
+                    MacUI.hide()
+                } else if rk == 1u8 && rt.starts_with("open:") {
+                    let _ = MacUI.copy_text(rt[5u64..rt.len()])
                     MacUI.hide()
                 }
             }
@@ -4678,9 +5306,43 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     render_ui_query(home, index, file_index, recent_index, boosts, "> ", mut m, mut scratch, mut top, mut rows)
                     continue
                 }
+                if act_kind == 1u8 && act_target == "reload config" {
+                    MacUI.hide()
+                    let prev_walk_sig = walk_sig
+                    last_cfg_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+                    cfg = load_config(config_path)
+                    walk_sig = walk_config_signature(cfg)
+                    apply_ui_config(cfg, walk_sig)
+                    if !config_dir.is_empty() {
+                        MacUI.watch_config(config_dir)
+                    }
+                    let cur_ts = wall_secs()
+                    if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
+                        boosts = make_boost_lookup(fresh_tbl, cur_ts)
+                    }
+                    index = load_live_index(home, cfg, boosts)
+                    last_refresh_ts = cur_ts
+                    if !home.is_empty() {
+                        if walk_sig != prev_walk_sig {
+                            file_index = empty_file_index()
+                        }
+                        if !cfg.default_folders {
+                            recent_index = empty_file_index()
+                        }
+                        MacUI.files_start(home)
+                        last_files_ts = cur_ts
+                    }
+                    continue
+                }
                 MacUI.hide()
                 let act_rc: i32 = if act_kind == 0u8 {
                     MacUI.open_app(act_target)
+                } else if act_kind == 1u8 && act_target == "open config" {
+                    open_user_config(config_dir, config_path)
+                } else if act_kind == 1u8 && act_target.starts_with("open:") {
+                    MacUI.open_url(act_target[5u64..act_target.len()])
+                } else if act_kind == 1u8 && act_target.starts_with("shell:") {
+                    MacUI.run_shell_cmd(act_target[6u64..act_target.len()])
                 } else if act_kind == 1u8 {
                     MacUI.run_window_cmd(act_target)
                 } else if act_kind == 2u8 || act_kind == 3u8 {
@@ -4960,7 +5622,8 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
 
     let index = if live_mode {
-        load_live_index(home, boosts)
+        let live_cfg = load_config(default_config_path(home))
+        load_live_index(home, live_cfg, boosts)
     } else {
         try {
             load_corpus(corpus_path, boosts)?

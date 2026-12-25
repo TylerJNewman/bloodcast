@@ -7,6 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef void (*fn_apply_config_t)(
+    const uint8_t *, size_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+    const uint8_t *, size_t, uint32_t
+);
+typedef void (*fn_set_walk_config_t)(uint32_t, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t);
+typedef void (*fn_watch_config_t)(const uint8_t *, size_t);
+typedef uint64_t (*fn_config_stamp_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_init_t)(uint32_t);
 typedef int32_t (*fn_wait_t)(uint8_t *, size_t, bc_ui_event_t *);
 typedef void (*fn_clear_t)(void);
@@ -16,6 +23,9 @@ typedef void (*fn_hide_t)(void);
 typedef void (*fn_set_query_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_open_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_open_path_t)(const uint8_t *, size_t);
+typedef int32_t (*fn_open_url_t)(const uint8_t *, size_t);
+typedef int32_t (*fn_run_shell_t)(const uint8_t *, size_t);
+typedef int32_t (*fn_open_text_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_reveal_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_quicklook_t)(const uint8_t *, size_t);
 typedef int32_t (*fn_copy_t)(const uint8_t *, size_t);
@@ -28,6 +38,10 @@ typedef uint64_t (*fn_recent_copy_t)(uint8_t *, size_t);
 typedef void (*fn_shutdown_t)(void);
 
 static void *g_ui_handle = NULL;
+static fn_apply_config_t p_apply_config = NULL;
+static fn_set_walk_config_t p_set_walk_config = NULL;
+static fn_watch_config_t p_watch_config = NULL;
+static fn_config_stamp_t p_config_stamp = NULL;
 static fn_init_t p_init = NULL;
 static fn_wait_t p_wait = NULL;
 static fn_clear_t p_clear = NULL;
@@ -37,6 +51,9 @@ static fn_hide_t p_hide = NULL;
 static fn_set_query_t p_set_query = NULL;
 static fn_open_t p_open = NULL;
 static fn_open_path_t p_open_path = NULL;
+static fn_open_url_t p_open_url = NULL;
+static fn_run_shell_t p_run_shell = NULL;
+static fn_open_text_t p_open_text = NULL;
 static fn_reveal_t p_reveal = NULL;
 static fn_quicklook_t p_quicklook = NULL;
 static fn_copy_t p_copy = NULL;
@@ -49,6 +66,10 @@ static fn_recent_copy_t p_recent_copy = NULL;
 static fn_shutdown_t p_shutdown = NULL;
 
 static void bc_reset_ui_syms(void) {
+    p_apply_config = NULL;
+    p_set_walk_config = NULL;
+    p_watch_config = NULL;
+    p_config_stamp = NULL;
     p_init = NULL;
     p_wait = NULL;
     p_clear = NULL;
@@ -58,6 +79,9 @@ static void bc_reset_ui_syms(void) {
     p_set_query = NULL;
     p_open = NULL;
     p_open_path = NULL;
+    p_open_url = NULL;
+    p_run_shell = NULL;
+    p_open_text = NULL;
     p_reveal = NULL;
     p_quicklook = NULL;
     p_copy = NULL;
@@ -105,6 +129,10 @@ static int bc_load_ui_lib(void) {
         fprintf(stderr, "bloodcast: failed to load libbloodcast_ui.dylib: %s\n", dlerror());
         return -1;
     }
+    p_apply_config = (fn_apply_config_t)dlsym(g_ui_handle, "bc_ui_apply_config");
+    p_set_walk_config = (fn_set_walk_config_t)dlsym(g_ui_handle, "bc_ui_set_walk_config");
+    p_watch_config = (fn_watch_config_t)dlsym(g_ui_handle, "bc_ui_watch_config");
+    p_config_stamp = (fn_config_stamp_t)dlsym(g_ui_handle, "bc_ui_config_stamp");
     p_init = (fn_init_t)dlsym(g_ui_handle, "bc_ui_init");
     p_wait = (fn_wait_t)dlsym(g_ui_handle, "bc_ui_wait_event");
     p_clear = (fn_clear_t)dlsym(g_ui_handle, "bc_ui_clear_results");
@@ -114,6 +142,9 @@ static int bc_load_ui_lib(void) {
     p_set_query = (fn_set_query_t)dlsym(g_ui_handle, "bc_ui_set_query");
     p_open = (fn_open_t)dlsym(g_ui_handle, "bc_ui_open_app");
     p_open_path = (fn_open_path_t)dlsym(g_ui_handle, "bc_ui_open_path");
+    p_open_url = (fn_open_url_t)dlsym(g_ui_handle, "bc_ui_open_url");
+    p_run_shell = (fn_run_shell_t)dlsym(g_ui_handle, "bc_ui_run_shell_cmd");
+    p_open_text = (fn_open_text_t)dlsym(g_ui_handle, "bc_ui_open_text_file");
     p_reveal = (fn_reveal_t)dlsym(g_ui_handle, "bc_ui_reveal_path");
     p_quicklook = (fn_quicklook_t)dlsym(g_ui_handle, "bc_ui_quicklook_path");
     p_copy = (fn_copy_t)dlsym(g_ui_handle, "bc_ui_copy_text");
@@ -124,10 +155,12 @@ static int bc_load_ui_lib(void) {
     p_recent_start = (fn_recent_start_t)dlsym(g_ui_handle, "bc_ui_recent_start");
     p_recent_copy = (fn_recent_copy_t)dlsym(g_ui_handle, "bc_ui_recent_copy");
     p_shutdown = (fn_shutdown_t)dlsym(g_ui_handle, "bc_ui_shutdown");
-    if (!p_init || !p_wait || !p_clear || !p_push || !p_render || !p_hide ||
-        !p_set_query || !p_open || !p_open_path || !p_reveal || !p_quicklook ||
-        !p_copy || !p_cmd || !p_files_start || !p_files_len || !p_files_copy ||
-        !p_recent_start || !p_recent_copy || !p_shutdown) {
+    if (!p_apply_config || !p_set_walk_config || !p_watch_config || !p_config_stamp ||
+        !p_init || !p_wait || !p_clear || !p_push || !p_render || !p_hide ||
+        !p_set_query || !p_open || !p_open_path || !p_open_url || !p_run_shell ||
+        !p_open_text || !p_reveal || !p_quicklook || !p_copy || !p_cmd ||
+        !p_files_start || !p_files_len || !p_files_copy || !p_recent_start ||
+        !p_recent_copy || !p_shutdown) {
         fprintf(stderr, "bloodcast: libbloodcast_ui.dylib missing required symbols\n");
         bc_reset_ui_syms();
         dlclose(g_ui_handle);
@@ -143,6 +176,47 @@ uint32_t bc_is_app_bundle(void) {
         return 0;
     }
     return strstr(exe, ".app/Contents/MacOS/") != NULL ? 1u : 0u;
+}
+
+void bc_ui_apply_config(
+    const uint8_t *hotkey_ptr,
+    size_t hotkey_len,
+    uint32_t theme_id,
+    uint32_t accent_rgb,
+    uint32_t has_accent,
+    uint32_t bg_rgb,
+    uint32_t has_bg,
+    const uint8_t *placeholder_ptr,
+    size_t placeholder_len,
+    uint32_t panel_width
+) {
+    if (bc_load_ui_lib() != 0 || !p_apply_config) return;
+    p_apply_config(
+        hotkey_ptr, hotkey_len, theme_id, accent_rgb, has_accent,
+        bg_rgb, has_bg, placeholder_ptr, placeholder_len, panel_width
+    );
+}
+
+void bc_ui_set_walk_config(
+    uint32_t use_defaults,
+    uint64_t walk_sig,
+    const uint8_t *folders_ptr,
+    size_t folders_len,
+    const uint8_t *skips_ptr,
+    size_t skips_len
+) {
+    if (bc_load_ui_lib() != 0 || !p_set_walk_config) return;
+    p_set_walk_config(use_defaults, walk_sig, folders_ptr, folders_len, skips_ptr, skips_len);
+}
+
+void bc_ui_watch_config(const uint8_t *dir_ptr, size_t dir_len) {
+    if (bc_load_ui_lib() != 0 || !p_watch_config) return;
+    p_watch_config(dir_ptr, dir_len);
+}
+
+uint64_t bc_ui_config_stamp(const uint8_t *path_ptr, size_t path_len) {
+    if (bc_load_ui_lib() != 0 || !p_config_stamp) return 0;
+    return p_config_stamp(path_ptr, path_len);
 }
 
 int32_t bc_ui_init(uint32_t open_immediately) {
@@ -192,6 +266,21 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
 int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
     if (!p_open_path) return -1;
     return p_open_path(path_ptr, path_len);
+}
+
+int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
+    if (!p_open_url) return -1;
+    return p_open_url(target_ptr, target_len);
+}
+
+int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
+    if (!p_run_shell) return -1;
+    return p_run_shell(cmd_ptr, cmd_len);
+}
+
+int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
+    if (!p_open_text) return -1;
+    return p_open_text(path_ptr, path_len);
 }
 
 int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {

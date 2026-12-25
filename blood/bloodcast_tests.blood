@@ -447,3 +447,123 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         assert format_tab_path("/home/u", "/etc") == "/etc/"
     }
 }
+
+test "parse_config parses hotkey, themes, hex colors, folders, skips, and custom commands" {
+    let raw = "# BloodCast config\n\nhotkey\tOption + Shift + Space\ntheme\tMidnight\naccent\t#3b82f6\nbg\t#123\nplaceholder\tLaunch\nwidth\t1200\ndefault_folders\toff\nfolder\t~/Work/\nfolder\t~/Work\nfolder\t/Volumes/Data/\nfolder\trelative/bad\nskip\t.venv\nskip\tbad/slash\nskip\t..\ncmd\tGitHub\topen\thttps://github.com\ncmd\tGitHub\turl\thttps://github.com/trending\ncmd\tNotes\t~/Documents/Notes\ncmd\tSleep\tshell\tpmset displaysleepnow\ncmd\tBadKind\tunknown\tfoo\n"
+    let cfg = parse_config(raw)
+    assert cfg.hotkey == "opt+shift+space"
+    assert cfg.theme == "midnight"
+    assert theme_id_of(cfg.theme) == 2u32
+    assert cfg.has_accent
+    assert cfg.accent_rgb == 0x3B82F6u32
+    assert cfg.has_bg
+    assert cfg.bg_rgb == 0x112233u32
+    assert cfg.placeholder == "Launch"
+    assert cfg.panel_width == 960u32
+    assert !cfg.default_folders
+    assert cfg.extra_folders.len() == 2u64
+    assert cfg.extra_folders[0] == "~/Work"
+    assert cfg.extra_folders[1] == "/Volumes/Data"
+    assert cfg.extra_skips.len() == 1u64
+    assert cfg.extra_skips[0] == ".venv"
+    assert cfg.commands.len() == 3u64
+    assert cfg.commands[0].name == "GitHub"
+    assert cfg.commands[0].action == "open:https://github.com/trending"
+    assert cfg.commands[1].name == "Notes"
+    assert cfg.commands[1].action == "open:~/Documents/Notes"
+    assert cfg.commands[2].name == "Sleep"
+    assert cfg.commands[2].action == "shell:pmset displaysleepnow"
+
+    assert normalize_hotkey_spec("off") == .Some("none")
+    assert normalize_hotkey_spec("Command+K") == .Some("cmd+k")
+    assert normalize_hotkey_spec("space").is_none()
+    assert normalize_hotkey_spec("cmd+k+j").is_none()
+    assert parse_hex_color("zzz").is_none()
+
+    let narrow = parse_config("width 100\ntheme bogus\nhotkey space\n")
+    assert narrow.panel_width == 480u32
+    assert narrow.theme == "blood"
+    assert narrow.hotkey == ""
+}
+
+test "ensure_config_file creates template once without clobbering existing config" {
+    provide { std.sys.MemFs } {
+        let p = "/home/u/.config/bloodcast/config.tsv"
+        assert ensure_config_file(p)
+        let first = std.sys.Fs.read_text(p)?
+        assert first.starts_with("# BloodCast configuration")
+        let custom = "theme\tslate\ncmd\tDocs\topen\thttps://example.com\n"
+        std.sys.Fs.write(p, std.bytes.of_str(custom))?
+        assert ensure_config_file(p)
+        let after = std.sys.Fs.read_text(p)?
+        assert after == custom
+        let loaded = load_config(p)
+        assert loaded.theme == "slate"
+        assert loaded.commands.len() == 1u64
+    }
+}
+
+test "walk_config_signature gates v1 and v2 files.bin cache loading" {
+    provide { std.sys.MemFs } {
+        let def_cfg = default_config()
+        assert walk_config_signature(def_cfg) == 0u64
+
+        let custom_cfg = parse_config("folder ~/Work\nskip .venv\n")
+        let sig = walk_config_signature(custom_cfg)
+        assert sig != 0u64
+
+        let blob = std.bytes.Bytes.with_capacity(128u64)
+        push_u32_le_test(mut blob, 2u32)
+        push_file_rec_test(mut blob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/home/u/Work")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "notes.md")
+
+        std.sys.Fs.make_dir_all("/cache")?
+        let v1 = std.bytes.Bytes.with_capacity(blob.len() + 8u64)
+        v1.push_str("BCFI")
+        v1.push_byte(1u8)
+        v1.push_byte(0u8)
+        v1.push_byte(0u8)
+        v1.push_byte(0u8)
+        v1.push_bytes(blob.view_of())
+        std.sys.Fs.write("/cache/v1.bin", std.bytes.Bytes.into_vec(move v1))?
+        assert load_file_index_cache_for("/cache/v1.bin", 0u64).name_start.len() == 2u64
+        assert load_file_index_cache_for("/cache/v1.bin", sig).name_start.len() == 0u64
+
+        let v2 = std.bytes.Bytes.with_capacity(blob.len() + 16u64)
+        v2.push_str("BCFI")
+        v2.push_byte(2u8)
+        v2.push_byte(0u8)
+        v2.push_byte(0u8)
+        v2.push_byte(0u8)
+        push_u64_le_test(mut v2, sig)
+        v2.push_bytes(blob.view_of())
+        std.sys.Fs.write("/cache/v2.bin", std.bytes.Bytes.into_vec(move v2))?
+        assert load_file_index_cache_for("/cache/v2.bin", sig).name_start.len() == 2u64
+        assert load_file_index_cache_for("/cache/v2.bin", 0u64).name_start.len() == 0u64
+    }
+}
+
+test "load_live_index includes Edit Config, Reload Config, and custom commands with frecency" {
+    provide { std.sys.MemFs } {
+        let cfg = parse_config("cmd\tOpen Linear\topen\thttps://linear.app\ncmd\tClear Cache\tshell\trm -rf /tmp/foo\n")
+        let tbl = Map.new<str, FrecencyStat>()
+        tbl.insert("cmd:Open Linear", FrecencyStat { count: 20u64, last_ts: 1798145000u64 })
+        let boosts = make_boost_lookup(tbl, 1798145000u64)
+        let idx = load_live_index("/home/u", cfg, boosts)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top = Vec.with_capacity<Hit>(8u64)
+
+        query_index(idx, "open linear", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e0 = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e0.name_start.to_u64()..e0.name_start.to_u64() + e0.name_len.to_u64()]) == "Open Linear"
+        assert std.text.from_utf8_lossy(idx.targets.view_of()[e0.target_start.to_u64()..e0.target_start.to_u64() + e0.target_len.to_u64()]) == "open:https://linear.app"
+        assert e0.frecency_boost > 0
+
+        query_index(idx, "edit config", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let ec = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.targets.view_of()[ec.target_start.to_u64()..ec.target_start.to_u64() + ec.target_len.to_u64()]) == "open config"
+    }
+}
