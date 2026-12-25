@@ -567,3 +567,44 @@ test "load_live_index includes Edit Config, Reload Config, and custom commands w
         assert std.text.from_utf8_lossy(idx.targets.view_of()[ec.target_start.to_u64()..ec.target_start.to_u64() + ec.target_len.to_u64()]) == "open config"
     }
 }
+
+test "diacritic folding, macOS NFD byte preservation, noise penalty, and Damerau-1 typos" {
+    provide { std.sys.MemFs } {
+        let corpus = "app\tCafé Society\t/Applications/Cafe.app\napp\tŁódź Express\t/Applications/Lodz.app\napp\tRe\u{0301}sume\u{0301}.app\t/Applications/Re\u{0301}sume\u{0301}.app\napp\tGoogle Chrome\t/Applications/Google Chrome.app\napp\tSpotlight\t/System/Applications/Spotlight.app\nfile\tmain.o\t/src/main.o\nfile\tmain.c.swp\t/src/main.c.swp\nfile\tmain.c~\t/src/main.c~\nfile\tmain.c\t/src/main.c\n"
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.write_text("/c/test.tsv", corpus)?
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1798145000u64)
+        let idx = load_corpus("/c/test.tsv", boosts)?
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top = Vec.with_capacity<Hit>(8u64)
+
+        query_index(idx, "cafe", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e_cafe = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e_cafe.name_start.to_u64()..e_cafe.name_start.to_u64() + e_cafe.name_len.to_u64()]) == "Café Society"
+
+        query_index(idx, "lodz", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e_lodz = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e_lodz.name_start.to_u64()..e_lodz.name_start.to_u64() + e_lodz.name_len.to_u64()]) == "Łódź Express"
+
+        query_index(idx, "résumé", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e_nfd = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e_nfd.name_start.to_u64()..e_nfd.name_start.to_u64() + e_nfd.name_len.to_u64()]) == "Re\u{0301}sume\u{0301}.app"
+
+        query_index(idx, "main", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e_main = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e_main.name_start.to_u64()..e_main.name_start.to_u64() + e_main.name_len.to_u64()]) == "main.c"
+
+        query_index(idx, "chorme", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.len() >= 1u64
+        let e_chr = idx.entries[top[0].idx]
+        assert std.text.from_utf8_lossy(idx.names.view_of()[e_chr.name_start.to_u64()..e_chr.name_start.to_u64() + e_chr.name_len.to_u64()]) == "Google Chrome"
+
+        query_index(idx, "spotlightx", 8u64, 4u8, mut m, mut scratch, mut top)
+        assert top.is_empty()
+    }
+}

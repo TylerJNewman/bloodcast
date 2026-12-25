@@ -1,0 +1,96 @@
+{
+  "goal": "Raise BloodCast cross-repo quality (diacritics, macOS NFD, ordering, typo tolerance, noise filtering, 100% negative specificity), close large-corpus latency gaps vs frizbee NEON (13k/47k/69k FileIndex), and cut macOS UI startup latency and resident footprint.",
+  "metrics": [
+    {
+      "id": "pass",
+      "label": "Pass",
+      "kind": "binary",
+      "scale": 1,
+      "better": "higher"
+    },
+    {
+      "id": "mrr",
+      "label": "MRR@8",
+      "kind": "float",
+      "scale": 1,
+      "better": "higher"
+    }
+  ],
+  "perf_fields": [
+    {
+      "id": "latency_us",
+      "label": "Lat (us)",
+      "unit": "us"
+    }
+  ],
+  "train_ids": [
+    "tr_dia_01",
+    "tr_dia_02",
+    "tr_dia_03",
+    "tr_dia_04",
+    "tr_nfd_01",
+    "tr_nfd_02",
+    "tr_ord_01",
+    "tr_ord_02",
+    "tr_ord_03",
+    "tr_ord_04",
+    "tr_typ_01",
+    "tr_typ_02",
+    "tr_typ_03",
+    "tr_typ_04",
+    "tr_neg_01",
+    "tr_neg_02",
+    "tr_neg_03",
+    "tr_mul_01",
+    "tr_mul_02",
+    "tr_noi_01"
+  ],
+  "val_ids": [
+    "va_dia_01",
+    "va_dia_02",
+    "va_dia_03",
+    "va_dia_04",
+    "va_nfd_01",
+    "va_nfd_02",
+    "va_ord_01",
+    "va_ord_02",
+    "va_ord_03",
+    "va_ord_04",
+    "va_typ_01",
+    "va_typ_02",
+    "va_typ_03",
+    "va_typ_04",
+    "va_neg_01",
+    "va_neg_02",
+    "va_neg_03",
+    "va_mul_01",
+    "va_mul_02",
+    "va_noi_01"
+  ],
+  "test_ids": [
+    "te_dia_01",
+    "te_dia_02",
+    "te_dia_03",
+    "te_dia_04",
+    "te_nfd_01",
+    "te_nfd_02",
+    "te_ord_01",
+    "te_ord_02",
+    "te_ord_03",
+    "te_ord_04",
+    "te_typ_01",
+    "te_typ_02",
+    "te_typ_03",
+    "te_typ_04",
+    "te_neg_01",
+    "te_neg_02",
+    "te_neg_03",
+    "te_mul_01",
+    "te_mul_02",
+    "te_noi_01"
+  ],
+  "harness_paths": [
+    "eval/run_eval_v2.py",
+    "eval/v2_cases.json"
+  ]
+}

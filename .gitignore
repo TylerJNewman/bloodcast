@@ -7,6 +7,8 @@ blood/bloodcast-*
 blood/libbloodcast_ui.dylib
 rust-baseline/target/
 .claude/hillclimb/bloodcast/*/
+.claude/hillclimb/bloodcast-v2/*/
+.claude/hillclimb/bloodcast-v2/report.html
 dist/
 BloodCast.app/
 *.zip

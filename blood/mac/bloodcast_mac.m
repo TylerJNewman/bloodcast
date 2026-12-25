@@ -917,6 +917,19 @@ static void bc_toggle_panel(void) {
                 return YES;
             }
         }
+        if (ch == 'z' || ch == 'Z') {
+            if (g_search_field != nil) {
+                NSText *ed = [g_search_field currentEditor];
+                if (ed == nil) {
+                    [self makeFirstResponder:g_search_field];
+                    ed = [g_search_field currentEditor];
+                }
+                if ([ed isKindOfClass:[NSTextView class]]) {
+                    [[(NSTextView *)ed undoManager] redo];
+                }
+            }
+            return YES;
+        }
     }
     if (mods == NSEventModifierFlagCommand && chars.length == 1) {
         unichar ch = [chars characterAtIndex:0];
@@ -928,6 +941,29 @@ static void bc_toggle_panel(void) {
                 bc_trigger_activate(idx);
                 return YES;
             }
+        }
+        if (ch == 'c' || ch == 'C' || ch == 'v' || ch == 'V' || ch == 'x' || ch == 'X' || ch == 'a' || ch == 'A' || ch == 'z' || ch == 'Z') {
+            if (g_search_field != nil) {
+                NSText *ed = [g_search_field currentEditor];
+                if (ed == nil) {
+                    [self makeFirstResponder:g_search_field];
+                    ed = [g_search_field currentEditor];
+                }
+                if (ed != nil) {
+                    if (ch == 'c' || ch == 'C') {
+                        [ed copy:self];
+                    } else if (ch == 'v' || ch == 'V') {
+                        [ed paste:self];
+                    } else if (ch == 'x' || ch == 'X') {
+                        [ed cut:self];
+                    } else if (ch == 'a' || ch == 'A') {
+                        [ed selectAll:self];
+                    } else if ([ed isKindOfClass:[NSTextView class]]) {
+                        [[(NSTextView *)ed undoManager] undo];
+                    }
+                }
+            }
+            return YES;
         }
         if (ch == 'r' || ch == 'R') {
             bc_emit_event(BC_EV_REFRESH, 0);
@@ -1623,20 +1659,6 @@ uint32_t bc_is_app_bundle(void) {
     }
 }
 
-static void bc_setup_edit_menu(void) {
-    NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"BloodCast"];
-    NSMenuItem *editItem = [[NSMenuItem alloc] initWithTitle:@"Edit" action:nil keyEquivalent:@""];
-    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"Edit"];
-    [editMenu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
-    [editMenu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-    [editMenu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [editMenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-    [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
-    editItem.submenu = editMenu;
-    [mainMenu addItem:editItem];
-    [NSApp setMainMenu:mainMenu];
-}
-
 int32_t bc_ui_init(uint32_t open_immediately) {
     if (g_initialized) {
         return 0;
@@ -1657,7 +1679,6 @@ int32_t bc_ui_init(uint32_t open_immediately) {
         app.delegate = g_delegate;
         [app finishLaunching];
 
-        bc_setup_edit_menu();
         bc_build_panel();
 
         EventTypeSpec spec;
