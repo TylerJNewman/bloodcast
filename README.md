@@ -2,8 +2,9 @@
 
 BloodCast is a macOS application launcher and search engine written in [Blood](https://github.com/anomalyco/blood) (`0.0.22`) with an Objective-C AppKit bridge. It uses [Litecast](https://github.com/kumayu0108/litecast) as a reference point and compares Blood against Rust (`nucleo-matcher`) across matched controls.
 
-- The app window is a dark red-tinted `NSPanel` triggered by `Cmd+Space`, or `Option+Space` if Spotlight holds `Cmd+Space`. The stripped CLI and launcher executable is 405.9 KiB and links only `libSystem.B.dylib`, loading the 89 KiB Objective-C AppKit bridge (`libbloodcast_ui.dylib`) via `dlopen` only in `--ui` mode.
+- The app window is a dark red-tinted `NSPanel` triggered by `Cmd+Space`, or `Option+Space` if Spotlight holds `Cmd+Space`. The stripped CLI and launcher executable links only `libSystem.B.dylib`, loading the Objective-C AppKit and file-walker bridge (`libbloodcast_ui.dylib`) via `dlopen` only in `--ui` mode.
 - App discovery reads `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, `/Applications/Utilities`, and `~/Applications` directly, without Spotlight (`mdfind`).
+- File search works without Spotlight. Typing `>` (or choosing `Search Files`) searches a background-indexed tree of your user folders (`~`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, `Projects`, `Developer`, `code`, and iCloud Drive) using `openat` with `O_NOFOLLOW_ANY` and Blood fuzzy scoring, including path-aware queries like `> downloads/pdf`. Typing `~/` or `/` browses any directory on disk live.
 - Activation history lives in `~/.local/state/bloodcast/frecency.tsv`. The frecency boost is `0` when `count == 0`, otherwise `min(floor(ln(count + 1) * 60) + recency_tier, 400)` with recency tiers `0d = +120`, `1-2d = +80`, `3-6d = +50`, `7-29d = +20`, and `30+d = 0`.
 - Writes take an exclusive lock on `<path>.lock`, keep `last_ts = max(prev.last_ts, now_ts)`, sync a unique `CreateNew` temp file with `Fs.sync(..., Ordered)`, and replace via `rename`. Directory `fsync` is not called after `rename`. Loading rejects missing explicit files, unreadable files, duplicate IDs, malformed rows, zero counts, and control characters without altering existing files.
 
@@ -37,7 +38,7 @@ To bind `Cmd+Space` when Spotlight already uses it, disable Show Spotlight searc
 
 ### Shortcuts, data, and permissions
 
-- Press `Cmd+Space` (or `Option+Space` fallback) to toggle BloodCast, Up and Down or `Ctrl+P` and `Ctrl+N` to move, Return to open, `Cmd+1` through `Cmd+8` to jump to a row, `Cmd+R` to refresh apps, Esc to clear or close, and `Cmd+Q` to quit.
+- Press `Cmd+Space` (or `Option+Space` fallback) to toggle BloodCast, Up and Down or `Ctrl+P` and `Ctrl+N` to move, Return to open, `Cmd+Return` or `Cmd+Shift+O` to reveal a file, folder, or app in Finder, `Cmd+Shift+C` to copy its path, `Tab` to drill into a selected folder or enter `Search Files`, `Cmd+1` through `Cmd+8` to jump to a row, `Cmd+R` to refresh apps and files, Esc to clear or close, and `Cmd+Q` to quit.
 - BloodCast makes no network requests. Activation counts, timestamps, and stable entry IDs (including full application paths) are stored in `~/.local/state/bloodcast/frecency.tsv`. LaunchAgent output goes to `~/Library/Logs/bloodcast.log`.
 - Built-in window commands require macOS Accessibility permission under System Settings, Privacy & Security, Accessibility.
 

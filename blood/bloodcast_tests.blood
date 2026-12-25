@@ -300,3 +300,90 @@ test "query_index v4 large-corpus fallback matches v1 above 4096 cold entries" {
         }
     }
 }
+
+priv fn push_u16_le_test(mut b: std.bytes.Bytes, v: u16) {
+    b.push_byte((v & 0xFFu16).to_u8())
+    b.push_byte(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn push_u32_le_test(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte((v & 0xFFu32).to_u8())
+    b.push_byte(((v >> 8u32) & 0xFFu32).to_u8())
+    b.push_byte(((v >> 16u32) & 0xFFu32).to_u8())
+    b.push_byte(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_u64_le_test(mut b: std.bytes.Bytes, v: u64) {
+    push_u32_le_test(mut b, (v & 0xFFFFFFFFu64).to_u32())
+    push_u32_le_test(mut b, ((v >> 32u64) & 0xFFFFFFFFu64).to_u32())
+}
+
+priv fn push_file_rec_test(mut b: std.bytes.Bytes, parent: u32, depth: u8, is_dir: u8, mtime: u64, name: str) {
+    push_u32_le_test(mut b, parent)
+    b.push_byte(depth)
+    b.push_byte(is_dir)
+    push_u16_le_test(mut b, name.len().to_u16())
+    push_u64_le_test(mut b, mtime)
+    b.push_str(name)
+}
+
+test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/home/u/Downloads")?
+        std.sys.Fs.make_dir_all("/home/u/Documents/Archive")?
+        std.sys.Fs.write("/home/u/Downloads/invoice-2026.pdf", std.bytes.of_str("a"))?
+        std.sys.Fs.write("/home/u/Documents/Archive/invoice-old.pdf", std.bytes.of_str("b"))?
+        std.sys.Fs.write("/home/u/.zshrc", std.bytes.of_str("c"))?
+
+        let blob = std.bytes.Bytes.with_capacity(512u64)
+        push_u32_le_test(mut blob, 6u32)
+        push_file_rec_test(mut blob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/home/u")
+        push_file_rec_test(mut blob, 0u32, 1u8, 1u8, 100u64, "Downloads")
+        push_file_rec_test(mut blob, 0u32, 1u8, 1u8, 50u64, "Documents")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 500u64, "invoice-2026.pdf")
+        push_file_rec_test(mut blob, 2u32, 2u8, 1u8, 10u64, "Archive")
+        push_file_rec_test(mut blob, 4u32, 3u8, 0u8, 200u64, "invoice-old.pdf")
+
+        let fi = parse_file_index_blob(blob.view_of())
+        assert fi.name_start.len() == 6u64
+        let pbuf = std.bytes.Bytes.with_capacity(128u64)
+        reconstruct_file_path(fi, 5u32, mut pbuf)
+        assert (try pbuf.to_str())? == "/home/u/Documents/Archive/invoice-old.pdf"
+
+        let bad_fi = parse_file_index_blob("x")
+        assert bad_fi.name_start.len() == 0u64
+
+        let ftable = Map.new<str, FrecencyStat>()
+        ftable.insert("file:/home/u/Documents/Archive/invoice-old.pdf", FrecencyStat { count: 10u64, last_ts: 1798145000u64 })
+        let boosts = make_boost_lookup(ftable, 1798145000u64)
+
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+
+        query_file_index(fi, boosts, ">", 8u64, mut m, mut rows)
+        assert rows.len() >= 2u64
+        assert rows[0].target == "/home/u/Documents/Archive/invoice-old.pdf"
+        assert rows[1].target == "/home/u/Downloads/invoice-2026.pdf"
+
+        query_file_index(fi, boosts, "> downloads/inv", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
+
+        assert is_path_query("~")
+        assert is_path_query("~/Downloads")
+        assert is_path_query("/tmp")
+        assert !is_path_query("~nope")
+        assert !is_path_query(">foo")
+
+        query_path_dir("/home/u", boosts, "~/", 8u64, mut m, mut rows)
+        assert rows.len() == 2u64
+        assert rows[0].kind == 3u8
+
+        query_path_dir("/home/u", boosts, "~/.z", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].name == ".zshrc"
+
+        assert format_tab_path("/home/u", "/home/u/Downloads") == "~/Downloads/"
+        assert format_tab_path("/home/u", "/etc") == "/etc/"
+    }
+}
