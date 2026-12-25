@@ -64,7 +64,24 @@ jobs:
           cd blood
           LINT_OUT="$("$HOME/.blood/bin/blood" lint 2>&1)"
           printf '%s\n' "$LINT_OUT"
-          if printf '%s\n' "$LINT_OUT" | grep -qE ': (warning|error) '; then
+          if printf '%s\n' "$LINT_OUT" | grep -qE ': (warning|error) |silent_try_discard'; then
+            exit 1
+          fi
+
+      - name: Enforce architecture fences
+        run: |
+          set -euo pipefail
+          DLSYM_CNT="$(grep -c 'dlsym(' blood/mac/bloodcast_bridge.c || true)"
+          if [[ "$DLSYM_CNT" -gt 1 ]]; then
+            echo "bloodcast_bridge.c must use a single dlsym vtable lookup (found $DLSYM_CNT)" >&2
+            exit 1
+          fi
+          if grep -nE '"search files"|"open:"|"shell:"|"open config"|"reload config"|hasPrefix:@">"|g_resume_|activateIgnoringOtherApps' blood/mac/bc_panel.m; then
+            echo "Domain policy or activating focus call leaked into bc_panel.m" >&2
+            exit 1
+          fi
+          if grep -rnE '^\s*(//|/\*)' blood/*.blood blood/mac/*.h blood/mac/*.c blood/mac/*.m; then
+            echo "Code comments found in blood/ sources" >&2
             exit 1
           fi
 

@@ -44,6 +44,13 @@ extern dispatch_group_t g_files_group;
 void bc_wake_if_deferred_ready(void);
 void bc_hide_app_if_panel_hidden(void);
 int bc_blob_reserve(bc_blob_t *b, size_t extra);
+int bc_write_file_atomic(
+    const char *path,
+    const uint8_t *hdr,
+    size_t hdr_len,
+    const uint8_t *body,
+    size_t body_len
+);
 
 void bc_actions_shutdown(void);
 void bc_walker_shutdown(void);

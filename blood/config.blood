@@ -77,7 +77,10 @@ pub fn ensure_config_file(path: str) -> bool needs { std.sys.Fs } {
             }
             let cr = try std.sys.Fs.close(move fd)
             if wr is .Err(_) || cr is .Err(_) {
-                let _ = try std.sys.Fs.remove(path)
+                let rm = try std.sys.Fs.remove(path)
+                if rm is .Err(_) {
+                    return false
+                }
                 return false
             }
             true

@@ -1,6 +1,5 @@
 namespace bloodcast
 
-
 @repr(C)
 @derive(Copy)
 pub struct UiEvent {
@@ -32,10 +31,11 @@ extern service MacUI {
     fn init(open_immediately: u32) -> i32 = "bc_ui_init";
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
-    fn push_result(kind: u8, name: [u8], target: [u8], score: i64) = "bc_ui_push_result";
-    fn render_results() = "bc_ui_render_results";
+    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], score: i64) = "bc_ui_push_result";
+    fn render_results(mode_flags: u32) = "bc_ui_render_results";
+    fn present_panel() = "bc_ui_present_panel";
     fn hide() = "bc_ui_hide";
-    fn set_query(query: [u8]) = "bc_ui_set_query";
+    fn set_query(query: [u8], select_all: u32) = "bc_ui_set_query";
     fn open_app(path: [u8]) -> i32 = "bc_ui_open_app";
     fn open_path(path: [u8]) -> i32 = "bc_ui_open_path";
     fn open_url(target: [u8]) -> i32 = "bc_ui_open_url";
@@ -50,9 +50,13 @@ extern service MacUI {
     fn files_copy(mut buf: [u8]) -> u64 = "bc_ui_files_copy";
     fn recent_start(home: [u8]) = "bc_ui_recent_start";
     fn recent_copy(mut buf: [u8]) -> u64 = "bc_ui_recent_copy";
-    fn record_frecency_async(path: [u8], id: [u8], now_ts: u64) = "bc_ui_record_frecency_async";
-    fn record_query_history_async(path: [u8], query: [u8], id: [u8], now_ts: u64) = "bc_ui_record_query_history_async";
-    fn set_resume_secs(secs: u32) = "bc_ui_set_resume_secs";
+    fn record_usage_async(
+        frec_path: [u8],
+        qh_path: [u8],
+        id: [u8],
+        norm_query: [u8],
+        now_ts: u64,
+    ) = "bc_ui_record_usage_async";
     fn frecency_pending() -> u32 = "bc_ui_frecency_pending";
     fn apps_check_start(home: [u8], frec_path: [u8]) = "bc_ui_apps_check_start";
     fn shutdown() = "bc_ui_shutdown";
@@ -77,18 +81,18 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
         folders_s,
         skips_s,
     )
-    MacUI.set_resume_secs(cfg.resume_secs)
 }
 
-priv fn push_ui_rows(rows: Vec<UiRow>) needs { MacUI } {
+priv fn push_ui_rows(rows: Vec<UiRow>, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
     let i: u64 = 0u64
     while i < rows.len() {
         let r = rows[i]
-        MacUI.push_result(r.kind, r.name, r.target, r.score)
+        let caps = row_caps_of(r.kind, r.target)
+        MacUI.push_result(r.kind, caps, r.name, r.target, r.score)
         i += 1
     }
-    MacUI.render_results()
+    MacUI.render_results(mode_flags)
 }
 
 priv fn populate_rows_from_hits(index: Index, top: Vec<Hit>, mut rows: Vec<UiRow>) {
@@ -129,6 +133,7 @@ priv fn render_ui_query(
 ) needs { std.sys.Fs, MacUI } {
     let norm_q = if qh.is_empty() { "" } else { normalize_history_query(qstr) }
     let fetch_limit: u64 = if norm_q.is_empty() { 8u64 } else { 24u64 }
+    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else { 0u32 }
     if qstr.starts_with(">") {
         query_file_index(fi, recent_fi, boosts, qstr, fetch_limit, mut m, mut rows)
         if !norm_q.is_empty() {
@@ -149,7 +154,7 @@ priv fn render_ui_query(
             apply_query_history_to_rows(index, true, qh, norm_q, cur_ts, 8u64, mut rows)
         }
     }
-    push_ui_rows(rows)
+    push_ui_rows(rows, mode_flags)
 }
 
 priv fn ingest_file_snapshot() -> Option<FileIndex> needs { MacUI } {
@@ -206,19 +211,38 @@ priv fn apply_frecency_in_memory(
     }
 }
 
-priv fn should_record_query_history(norm_q: str, act_kind: u8, act_target: str) -> bool {
-    if norm_q.is_empty() {
-        return false
+priv fn commit_usage_after_action(
+    frec_path: str,
+    qh_path: str,
+    mut frec_table: Map<str, FrecencyStat>,
+    mut boosts: BoostLookup,
+    mut index: Index,
+    mut qh: Vec<QueryHistEntry>,
+    row: UiRow,
+    norm_q: str,
+    record_qh: bool,
+    act_ts: u64,
+) needs { MacUI } {
+    if !frec_path.is_empty() {
+        apply_frecency_in_memory(mut frec_table, mut boosts, mut index, row.id, row.entry_idx, act_ts)
     }
-    if act_kind == 1u8 && (act_target == "search files" || act_target == "reload config" || act_target == "open config") {
-        return false
+    let qh_q = if record_qh && !qh_path.is_empty() { norm_q } else { "" }
+    if !qh_q.is_empty() {
+        apply_query_history_in_memory(mut qh, qh_q, row.id, act_ts)
     }
-    true
+    if !frec_path.is_empty() || !qh_q.is_empty() {
+        MacUI.record_usage_async(
+            frec_path,
+            if !qh_q.is_empty() { qh_path } else { "" },
+            row.id,
+            qh_q,
+            act_ts,
+        )
+    }
 }
 
 priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
     let now_ts = wall_secs()
-    let cur_ui_ts = now_ts
     let frec_table = try {
         load_frecency_table(frec_path, allow_missing)?
     } catch {
@@ -235,7 +259,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let qh = load_query_history(qh_path)
     let config_dir = default_config_dir(home)
     let config_path = default_config_path(home)
-    let last_cfg_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+    let cfg_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
     let cfg = load_config(config_path)
     let walk_sig = walk_config_signature(cfg)
     apply_ui_config(cfg, walk_sig)
@@ -246,8 +270,8 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let file_index = load_file_index_cache_for(cache_path, walk_sig)
     let recent_index = empty_file_index()
     let recent_buf = Vec.filled<u8>(262144u64, 0u8)
-    let last_refresh_ts = now_ts
-    let last_files_ts = now_ts
+
+    let state = make_launcher_state(home, move cfg, walk_sig, cfg_stamp, now_ts)
 
     let init_rc = MacUI.init(if open_immediately { 1u32 } else { 0u32 })
     if init_rc != 0 {
@@ -268,12 +292,13 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let rows = Vec.with_capacity<UiRow>(24)
     let qbuf = Vec.filled<u8>(512u64, 0u8)
 
-    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, "", mut m, mut scratch, mut top, mut rows)
+    render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, "", mut m, mut scratch, mut top, mut rows)
 
-    while true {
+    let running = true
+    while running {
         let ev = UiEvent { kind: 0u32, query_len: 0u32, row_index: 0u32 }
         let wrc = MacUI.wait_event(mut qbuf.view_of_mut(), mut ev)
-        if wrc != 0 || ev.kind == 0u32 {
+        if wrc != 0 {
             break
         }
         let qlen = ev.query_len.to_u64()
@@ -282,273 +307,150 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
         } else {
             ""
         }
-        if ev.kind == 8u32 {
-            if ingest_file_snapshot() is .Some(fi_new) {
-                file_index = fi_new
-                if qstr.starts_with(">") {
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
+        let needs_clock = ev.kind == 2u32 || ev.kind == 3u32 || ev.kind == 4u32 || ev.kind == 5u32 || ev.kind == 11u32 || ev.kind == 13u32
+        let ev_ts = if needs_clock { wall_secs() } else { state.cur_ts }
+        let needs_stamp = ev.kind == 3u32 || ev.kind == 4u32 || ev.kind == 11u32
+        let ev_stamp = if needs_stamp && !config_path.is_empty() { MacUI.config_stamp(config_path) } else { state.last_cfg_stamp }
+        if ev.kind == 11u32 && !config_dir.is_empty() {
+            MacUI.watch_config(config_dir)
+        }
+
+        let lev = decode_ui_event(ev, qstr, ev_ts, ev_stamp)
+        let effects = step_launcher(mut state, lev, rows)
+        let ei: u64 = 0u64
+        while ei < effects.len() {
+            match effects[ei] {
+                LauncherEffect.Stop => {
+                    running = false
                 }
-            }
-        } else if ev.kind == 10u32 {
-            if ingest_recent_snapshot(mut recent_buf) is .Some(ri_new) {
-                recent_index = ri_new
-                if qstr.starts_with(">") {
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
+                LauncherEffect.SyncQuery { query, select_all } => {
+                    MacUI.set_query(query, if select_all { 1u32 } else { 0u32 })
                 }
-            }
-        } else if ev.kind == 12u32 {
-            MacUI.hide()
-            let _ = open_user_config(config_dir, config_path)
-        } else if ev.kind == 11u32 {
-            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
-            if !config_dir.is_empty() {
-                MacUI.watch_config(config_dir)
-            }
-            if new_stamp != last_cfg_stamp {
-                last_cfg_stamp = new_stamp
-                let prev_walk_sig = walk_sig
-                cfg = load_config(config_path)
-                walk_sig = walk_config_signature(cfg)
-                apply_ui_config(cfg, walk_sig)
-                index = load_live_index(home, cfg, boosts)
-                if walk_sig != prev_walk_sig && !home.is_empty() {
-                    file_index = empty_file_index()
-                    if cfg.default_folders {
-                        MacUI.recent_start(home)
-                    } else {
-                        recent_index = empty_file_index()
-                    }
-                    MacUI.files_start(home)
-                    last_files_ts = wall_secs()
+                LauncherEffect.RenderQuery { query } => {
+                    render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, query, mut m, mut scratch, mut top, mut rows)
                 }
-                render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
-            }
-        } else if ev.kind == 4u32 {
-            cur_ui_ts = wall_secs()
-            render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
-            let cur_ts = cur_ui_ts
-            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
-            let walk_changed = false
-            if new_stamp != last_cfg_stamp {
-                last_cfg_stamp = new_stamp
-                let prev_walk_sig = walk_sig
-                cfg = load_config(config_path)
-                walk_sig = walk_config_signature(cfg)
-                apply_ui_config(cfg, walk_sig)
-                if !config_dir.is_empty() {
-                    MacUI.watch_config(config_dir)
+                LauncherEffect.PresentPanel => {
+                    MacUI.present_panel()
                 }
-                if walk_sig != prev_walk_sig {
-                    walk_changed = true
-                    file_index = empty_file_index()
-                    if !cfg.default_folders {
-                        recent_index = empty_file_index()
-                    }
-                }
-                index = load_live_index(home, cfg, boosts)
-                render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
-            }
-            if !home.is_empty() {
-                if cfg.default_folders {
-                    MacUI.recent_start(home)
-                } else {
-                    recent_index = empty_file_index()
-                }
-                if cur_ts >= last_refresh_ts + 30u64 {
-                    MacUI.apps_check_start(home, frec_path)
-                    last_refresh_ts = cur_ts
-                }
-                if walk_changed || cur_ts >= last_files_ts + 300u64 {
-                    MacUI.files_start(home)
-                    last_files_ts = cur_ts
-                }
-            }
-        } else if ev.kind == 3u32 {
-            let cur_ts = wall_secs()
-            cur_ui_ts = cur_ts
-            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
-            let walk_changed = false
-            if ev.row_index == 0u32 || new_stamp != last_cfg_stamp {
-                last_cfg_stamp = new_stamp
-                let prev_walk_sig = walk_sig
-                cfg = load_config(config_path)
-                walk_sig = walk_config_signature(cfg)
-                apply_ui_config(cfg, walk_sig)
-                if !config_dir.is_empty() {
-                    MacUI.watch_config(config_dir)
-                }
-                if walk_sig != prev_walk_sig {
-                    walk_changed = true
-                    file_index = empty_file_index()
-                    if !cfg.default_folders {
-                        recent_index = empty_file_index()
-                    }
-                }
-            }
-            if MacUI.frecency_pending() == 0u32 {
-                if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
-                    frec_table = fresh_tbl
-                }
-                qh = load_query_history(qh_path)
-            }
-            boosts = make_boost_lookup(frec_table, cur_ts)
-            index = load_live_index(home, cfg, boosts)
-            last_refresh_ts = cur_ts
-            if !home.is_empty() {
-                if cfg.default_folders {
-                    MacUI.recent_start(home)
-                } else {
-                    recent_index = empty_file_index()
-                }
-                if ev.row_index == 0u32 || walk_changed || cur_ts >= last_files_ts + 300u64 {
-                    MacUI.files_start(home)
-                    last_files_ts = cur_ts
-                }
-            }
-            render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
-        } else if ev.kind == 1u32 {
-            render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, qstr, mut m, mut scratch, mut top, mut rows)
-        } else if ev.kind == 9u32 {
-            let ridx = ev.row_index.to_u64()
-            if ridx < rows.len() {
-                let rk = rows[ridx].kind
-                let rt = rows[ridx].target.clone()
-                if rk == 0u8 || rk == 2u8 || rk == 3u8 {
+                LauncherEffect.HidePanel => {
                     MacUI.hide()
-                    let _ = MacUI.quicklook_path(rt)
                 }
-            }
-        } else if ev.kind == 7u32 {
-            let ridx = ev.row_index.to_u64()
-            if ridx < rows.len() {
-                let rk = rows[ridx].kind
-                let rt = rows[ridx].target.clone()
-                if rk == 1u8 && rt == "search files" {
-                    MacUI.set_query("> ")
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, "> ", mut m, mut scratch, mut top, mut rows)
-                } else if rk == 3u8 {
-                    let next_q = format_tab_path(home, rt)
-                    MacUI.set_query(next_q)
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, next_q, mut m, mut scratch, mut top, mut rows)
+                LauncherEffect.OpenUserConfig => {
+                    let _ = open_user_config(config_dir, config_path)
                 }
-            }
-        } else if ev.kind == 6u32 {
-            let ridx = ev.row_index.to_u64()
-            if ridx < rows.len() {
-                let rk = rows[ridx].kind
-                let rt = rows[ridx].target.clone()
-                if rk == 0u8 || rk == 2u8 || rk == 3u8 {
-                    MacUI.hide()
-                    let _ = MacUI.copy_text(rt)
-                } else if rk == 1u8 && rt.starts_with("open:") {
-                    MacUI.hide()
-                    let _ = MacUI.copy_text(rt[5u64..rt.len()])
-                }
-            }
-        } else if ev.kind == 5u32 {
-            let ridx = ev.row_index.to_u64()
-            if ridx < rows.len() {
-                let rk = rows[ridx].kind
-                let rt = rows[ridx].target.clone()
-                let act_id = rows[ridx].id.clone()
-                let eidx = rows[ridx].entry_idx
-                if rk == 0u8 || rk == 2u8 || rk == 3u8 {
-                    MacUI.hide()
-                    let rrc = MacUI.reveal_path(rt)
-                    if rrc == 0 {
-                        let act_ts = wall_secs()
-                        cur_ui_ts = act_ts
-                        if !frec_path.is_empty() {
-                            apply_frecency_in_memory(mut frec_table, mut boosts, mut index, act_id, eidx, act_ts)
-                            MacUI.record_frecency_async(frec_path, act_id, act_ts)
-                        }
-                        if !qh_path.is_empty() {
-                            let norm_q = normalize_history_query(qstr)
-                            if should_record_query_history(norm_q, rk, rt) {
-                                apply_query_history_in_memory(mut qh, norm_q, act_id, act_ts)
-                                MacUI.record_query_history_async(qh_path, norm_q, act_id, act_ts)
-                            }
-                        }
-                    }
-                }
-            }
-        } else if ev.kind == 2u32 {
-            let ridx = ev.row_index.to_u64()
-            if ridx < rows.len() {
-                let act_kind = rows[ridx].kind
-                let act_target = rows[ridx].target.clone()
-                let act_id = rows[ridx].id.clone()
-                let eidx = rows[ridx].entry_idx
-                if act_kind == 1u8 && act_target == "search files" {
-                    MacUI.set_query("> ")
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, cur_ui_ts, "> ", mut m, mut scratch, mut top, mut rows)
-                    continue
-                }
-                if act_kind == 1u8 && act_target == "reload config" {
-                    MacUI.hide()
-                    let prev_walk_sig = walk_sig
-                    last_cfg_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
-                    cfg = load_config(config_path)
-                    walk_sig = walk_config_signature(cfg)
-                    apply_ui_config(cfg, walk_sig)
+                LauncherEffect.ReloadConfig { force_walk } => {
+                    let prev_walk_sig = state.walk_sig
+                    let new_cfg = load_config(config_path)
+                    let new_walk_sig = walk_config_signature(new_cfg)
+                    state.cfg = new_cfg
+                    state.walk_sig = new_walk_sig
+                    apply_ui_config(state.cfg, state.walk_sig)
                     if !config_dir.is_empty() {
                         MacUI.watch_config(config_dir)
                     }
-                    let cur_ts = wall_secs()
-                    cur_ui_ts = cur_ts
+                    index = load_live_index(home, state.cfg, boosts)
+                    let walk_changed = new_walk_sig != prev_walk_sig
+                    if walk_changed {
+                        file_index = empty_file_index()
+                    }
+                    if !state.cfg.default_folders {
+                        recent_index = empty_file_index()
+                    }
+                    if (force_walk || walk_changed) && !home.is_empty() {
+                        if state.cfg.default_folders {
+                            MacUI.recent_start(home)
+                            state.last_recent_ts = wall_secs()
+                        }
+                        MacUI.files_start(home)
+                        state.last_files_ts = wall_secs()
+                    }
+                }
+                LauncherEffect.ReloadUsageAndIndex { now_ts: rts } => {
                     if MacUI.frecency_pending() == 0u32 {
                         if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
                             frec_table = fresh_tbl
                         }
                         qh = load_query_history(qh_path)
                     }
-                    boosts = make_boost_lookup(frec_table, cur_ts)
-                    index = load_live_index(home, cfg, boosts)
-                    last_refresh_ts = cur_ts
+                    boosts = make_boost_lookup(frec_table, rts)
+                    index = load_live_index(home, state.cfg, boosts)
+                }
+                LauncherEffect.IngestFiles { rerender_query } => {
+                    if ingest_file_snapshot() is .Some(fi_new) {
+                        file_index = fi_new
+                        if rerender_query is .Some(rq) {
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                        }
+                    }
+                }
+                LauncherEffect.IngestRecent { rerender_query } => {
+                    if ingest_recent_snapshot(mut recent_buf) is .Some(ri_new) {
+                        recent_index = ri_new
+                        if rerender_query is .Some(rq) {
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                        }
+                    }
+                }
+                LauncherEffect.StartFileWalk => {
                     if !home.is_empty() {
-                        if walk_sig != prev_walk_sig {
-                            file_index = empty_file_index()
-                        }
-                        if !cfg.default_folders {
-                            recent_index = empty_file_index()
-                        }
                         MacUI.files_start(home)
-                        last_files_ts = cur_ts
                     }
-                    continue
                 }
-                MacUI.hide()
-                let act_rc: i32 = if act_kind == 0u8 {
-                    MacUI.open_app(act_target)
-                } else if act_kind == 1u8 && act_target == "open config" {
-                    open_user_config(config_dir, config_path)
-                } else if act_kind == 1u8 && act_target.starts_with("open:") {
-                    MacUI.open_url(act_target[5u64..act_target.len()])
-                } else if act_kind == 1u8 && act_target.starts_with("shell:") {
-                    MacUI.run_shell_cmd(act_target[6u64..act_target.len()])
-                } else if act_kind == 1u8 {
-                    MacUI.run_window_cmd(act_target)
-                } else if act_kind == 2u8 || act_kind == 3u8 {
-                    MacUI.open_path(act_target)
-                } else {
-                    -1
-                }
-                if act_rc == 0 {
-                    let act_ts = wall_secs()
-                    cur_ui_ts = act_ts
-                    if !frec_path.is_empty() {
-                        apply_frecency_in_memory(mut frec_table, mut boosts, mut index, act_id, eidx, act_ts)
-                        MacUI.record_frecency_async(frec_path, act_id, act_ts)
+                LauncherEffect.StartRecentWalk => {
+                    if !home.is_empty() {
+                        MacUI.recent_start(home)
                     }
-                    if !qh_path.is_empty() {
-                        let norm_q = normalize_history_query(qstr)
-                        if should_record_query_history(norm_q, act_kind, act_target) {
-                            apply_query_history_in_memory(mut qh, norm_q, act_id, act_ts)
-                            MacUI.record_query_history_async(qh_path, norm_q, act_id, act_ts)
+                }
+                LauncherEffect.ClearRecentIndex => {
+                    recent_index = empty_file_index()
+                }
+                LauncherEffect.StartAppsCheck => {
+                    if !home.is_empty() {
+                        MacUI.apps_check_start(home, frec_path)
+                    }
+                }
+                LauncherEffect.ExecuteAction { action, row, query, now_ts: ats } => {
+                    let act_rc: i32 = match action {
+                        ItemAction.OpenApp { path } => MacUI.open_app(path),
+                        ItemAction.OpenPath { path } => MacUI.open_path(path),
+                        ItemAction.OpenUrl { url } => MacUI.open_url(url),
+                        ItemAction.RunShell { cmd } => MacUI.run_shell_cmd(cmd),
+                        ItemAction.RunWindow { cmd } => MacUI.run_window_cmd(cmd),
+                        ItemAction.EditConfig => open_user_config(config_dir, config_path),
+                        ItemAction.EnterFileSearch => -1,
+                        ItemAction.ReloadConfig => -1,
+                    }
+                    if act_rc == 0 {
+                        let norm_q = normalize_history_query(query)
+                        let rec_qh = should_record_usage_for_action(norm_q, action)
+                        commit_usage_after_action(frec_path, qh_path, mut frec_table, mut boosts, mut index, mut qh, row, norm_q, rec_qh, ats)
+                    }
+                }
+                LauncherEffect.ExecuteSecondary { op, row, query, now_ts: ats } => {
+                    match op {
+                        SecondaryOp.QuickLook => {
+                            let _ = MacUI.quicklook_path(row.target)
                         }
+                        SecondaryOp.Copy => {
+                            let copy_val = if row_action_of(row.kind, row.target) is .Some(ItemAction.OpenUrl { url }) {
+                                url
+                            } else {
+                                row.target
+                            }
+                            let _ = MacUI.copy_text(copy_val)
+                        }
+                        SecondaryOp.Reveal => {
+                            let rrc = MacUI.reveal_path(row.target)
+                            if rrc == 0 {
+                                let norm_q = normalize_history_query(query)
+                                commit_usage_after_action(frec_path, qh_path, mut frec_table, mut boosts, mut index, mut qh, row, norm_q, !norm_q.is_empty(), ats)
+                            }
+                        }
+                        SecondaryOp.Tab => {}
                     }
                 }
             }
+            ei += 1u64
         }
     }
 

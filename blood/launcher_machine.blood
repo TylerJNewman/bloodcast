@@ -1,0 +1,480 @@
+namespace bloodcast
+
+pub enum ItemAction {
+    OpenApp { path: str },
+    OpenPath { path: str },
+    OpenUrl { url: str },
+    RunShell { cmd: str },
+    RunWindow { cmd: str },
+    EnterFileSearch,
+    EditConfig,
+    ReloadConfig,
+}
+
+@derive(Copy)
+pub enum DismissReason {
+    Blur,
+    HotkeyToggle,
+    Escape,
+    Activated,
+}
+
+@derive(Copy)
+pub enum SecondaryOp {
+    Reveal,
+    Copy,
+    QuickLook,
+    Tab,
+}
+
+pub enum PanelMode {
+    Hidden { resume_query: str, dismissed_at: u64 },
+    Visible { query: str },
+}
+
+pub struct LauncherState {
+    mode: PanelMode,
+    home: str,
+    cfg: Config,
+    walk_sig: u64,
+    last_cfg_stamp: u64,
+    last_refresh_ts: u64,
+    last_files_ts: u64,
+    last_recent_ts: u64,
+    cur_ts: u64,
+}
+
+pub enum LauncherEvent {
+    Shown { now_ts: u64, cfg_stamp: u64 },
+    Hidden { reason: DismissReason, now_ts: u64 },
+    QueryChanged { raw: str },
+    ActivateRow { row_index: u64, now_ts: u64 },
+    RowSecondary { op: SecondaryOp, row_index: u64, now_ts: u64 },
+    ConfigFileChanged { cfg_stamp: u64, now_ts: u64 },
+    OpenConfigRequested,
+    RefreshRequested { manual: bool, cfg_stamp: u64, now_ts: u64 },
+    FilesReady,
+    RecentReady,
+    Quit,
+}
+
+pub enum LauncherEffect {
+    SyncQuery { query: str, select_all: bool },
+    RenderQuery { query: str },
+    PresentPanel,
+    HidePanel,
+    ReloadConfig { force_walk: bool },
+    ReloadUsageAndIndex { now_ts: u64 },
+    IngestFiles { rerender_query: Option<str> },
+    IngestRecent { rerender_query: Option<str> },
+    StartFileWalk,
+    StartRecentWalk,
+    ClearRecentIndex,
+    StartAppsCheck,
+    ExecuteAction { action: ItemAction, row: UiRow, query: str, now_ts: u64 },
+    ExecuteSecondary { op: SecondaryOp, row: UiRow, query: str, now_ts: u64 },
+    OpenUserConfig,
+    Stop,
+}
+
+pub fn cap_dismiss_on_activate() -> u32 { 1u32 }
+pub fn cap_revealable() -> u32 { 2u32 }
+pub fn cap_copyable() -> u32 { 4u32 }
+pub fn cap_quicklookable() -> u32 { 8u32 }
+pub fn cap_tabbable() -> u32 { 16u32 }
+
+pub fn mode_flag_file_search() -> u32 { 1u32 }
+
+pub fn row_action_of(kind: u8, target: str) -> Option<ItemAction> {
+    if kind == 0u8 {
+        return .Some(ItemAction.OpenApp { path: target.clone() })
+    }
+    if kind == 2u8 || kind == 3u8 {
+        return .Some(ItemAction.OpenPath { path: target.clone() })
+    }
+    if kind == 1u8 {
+        if target == "search files" {
+            return .Some(ItemAction.EnterFileSearch)
+        }
+        if target == "open config" {
+            return .Some(ItemAction.EditConfig)
+        }
+        if target == "reload config" {
+            return .Some(ItemAction.ReloadConfig)
+        }
+        if target.starts_with("open:") {
+            return .Some(ItemAction.OpenUrl { url: target[5u64..target.len()].clone() })
+        }
+        if target.starts_with("shell:") {
+            return .Some(ItemAction.RunShell { cmd: target[6u64..target.len()].clone() })
+        }
+        return .Some(ItemAction.RunWindow { cmd: target.clone() })
+    }
+    .None
+}
+
+pub fn row_icon_id_of(action: ItemAction) -> u32 {
+    match action {
+        ItemAction.EditConfig => 1u32,
+        ItemAction.ReloadConfig => 2u32,
+        ItemAction.OpenUrl { url } => {
+            if contains_ci_bytes(url, "://") { 3u32 } else { 4u32 }
+        }
+        ItemAction.RunShell { .. } => 5u32,
+        ItemAction.EnterFileSearch => 6u32,
+        ItemAction.RunWindow { cmd } => {
+            if contains_ci_bytes(cmd, "left half") { 7u32 }
+            else if contains_ci_bytes(cmd, "right half") { 8u32 }
+            else if contains_ci_bytes(cmd, "top half") { 9u32 }
+            else if contains_ci_bytes(cmd, "bottom half") { 10u32 }
+            else if contains_ci_bytes(cmd, "maximize") { 11u32 }
+            else if contains_ci_bytes(cmd, "center") { 12u32 }
+            else if contains_ci_bytes(cmd, "display") { 13u32 }
+            else if contains_ci_bytes(cmd, "close") { 14u32 }
+            else if contains_ci_bytes(cmd, "kill") { 15u32 }
+            else { 0u32 }
+        }
+        _ => 0u32,
+    }
+}
+
+pub fn row_caps_of(kind: u8, target: str) -> u32 {
+    let caps: u32 = 0u32
+    if row_action_of(kind, target) is .Some(act) {
+        let icon_bits = row_icon_id_of(act) << 8u32
+        match act {
+            ItemAction.EnterFileSearch => {
+                caps |= cap_tabbable() | icon_bits
+            }
+            ItemAction.OpenApp { .. } => {
+                caps |= cap_dismiss_on_activate() | cap_revealable() | cap_copyable() | cap_quicklookable()
+            }
+            ItemAction.OpenPath { .. } => {
+                caps |= cap_dismiss_on_activate() | cap_revealable() | cap_copyable() | cap_quicklookable()
+                if kind == 3u8 {
+                    caps |= cap_tabbable()
+                }
+            }
+            ItemAction.OpenUrl { .. } => {
+                caps |= cap_dismiss_on_activate() | cap_copyable() | icon_bits
+            }
+            ItemAction.RunShell { .. } => {
+                caps |= cap_dismiss_on_activate() | icon_bits
+            }
+            ItemAction.RunWindow { .. } => {
+                caps |= cap_dismiss_on_activate() | icon_bits
+            }
+            ItemAction.EditConfig => {
+                caps |= cap_dismiss_on_activate() | icon_bits
+            }
+            ItemAction.ReloadConfig => {
+                caps |= cap_dismiss_on_activate() | icon_bits
+            }
+        }
+    }
+    caps
+}
+
+pub fn should_record_usage_for_action(norm_q: str, action: ItemAction) -> bool {
+    if norm_q.is_empty() {
+        return false
+    }
+    match action {
+        ItemAction.EnterFileSearch => false,
+        ItemAction.EditConfig => false,
+        ItemAction.ReloadConfig => false,
+        _ => true,
+    }
+}
+
+pub fn clone_ui_row(r: UiRow) -> UiRow {
+    UiRow {
+        kind: r.kind,
+        name: r.name.clone(),
+        target: r.target.clone(),
+        id: r.id.clone(),
+        score: r.score,
+        entry_idx: r.entry_idx,
+    }
+}
+
+pub fn make_launcher_state(home: str, move cfg: Config, walk_sig: u64, cfg_stamp: u64, now_ts: u64) -> LauncherState {
+    LauncherState {
+        mode: PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 },
+        home: home.clone(),
+        cfg: move cfg,
+        walk_sig: walk_sig,
+        last_cfg_stamp: cfg_stamp,
+        last_refresh_ts: now_ts,
+        last_files_ts: now_ts,
+        last_recent_ts: 0u64,
+        cur_ts: now_ts,
+    }
+}
+
+pub fn decode_dismiss_reason(code: u32) -> DismissReason {
+    if code == 1u32 {
+        DismissReason.HotkeyToggle
+    } else if code == 2u32 {
+        DismissReason.Escape
+    } else if code == 3u32 {
+        DismissReason.Activated
+    } else {
+        DismissReason.Blur
+    }
+}
+
+pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> LauncherEvent {
+    if ev.kind == 0u32 {
+        LauncherEvent.Quit
+    } else if ev.kind == 1u32 {
+        LauncherEvent.QueryChanged { raw: qstr.clone() }
+    } else if ev.kind == 2u32 {
+        LauncherEvent.ActivateRow { row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 3u32 {
+        LauncherEvent.RefreshRequested { manual: ev.row_index == 0u32, cfg_stamp: cfg_stamp, now_ts: now_ts }
+    } else if ev.kind == 4u32 {
+        LauncherEvent.Shown { now_ts: now_ts, cfg_stamp: cfg_stamp }
+    } else if ev.kind == 5u32 {
+        LauncherEvent.RowSecondary { op: SecondaryOp.Reveal, row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 6u32 {
+        LauncherEvent.RowSecondary { op: SecondaryOp.Copy, row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 7u32 {
+        LauncherEvent.RowSecondary { op: SecondaryOp.Tab, row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 8u32 {
+        LauncherEvent.FilesReady
+    } else if ev.kind == 9u32 {
+        LauncherEvent.RowSecondary { op: SecondaryOp.QuickLook, row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 10u32 {
+        LauncherEvent.RecentReady
+    } else if ev.kind == 11u32 {
+        LauncherEvent.ConfigFileChanged { cfg_stamp: cfg_stamp, now_ts: now_ts }
+    } else if ev.kind == 12u32 {
+        LauncherEvent.OpenConfigRequested
+    } else if ev.kind == 13u32 {
+        LauncherEvent.Hidden { reason: decode_dismiss_reason(ev.row_index), now_ts: now_ts }
+    } else {
+        LauncherEvent.Quit
+    }
+}
+
+priv fn active_query_of(mode: PanelMode) -> str {
+    match mode {
+        PanelMode.Visible { query } => query.clone(),
+        PanelMode.Hidden { .. } => "",
+    }
+}
+
+priv fn file_rerender_query(mode: PanelMode) -> Option<str> {
+    match mode {
+        PanelMode.Visible { query } => {
+            if query.starts_with(">") { .Some(query.clone()) } else { .None }
+        }
+        PanelMode.Hidden { .. } => .None,
+    }
+}
+
+pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRow>) -> Vec<LauncherEffect> {
+    let out = Vec.with_capacity<LauncherEffect>(8u64)
+    match ev {
+        LauncherEvent.Quit => {
+            out.push(LauncherEffect.Stop)
+        }
+        LauncherEvent.Shown { now_ts, cfg_stamp } => {
+            state.cur_ts = now_ts
+            let active_q = ""
+            let resumed = false
+            match state.mode {
+                PanelMode.Hidden { resume_query, dismissed_at } => {
+                    let window_secs = state.cfg.resume_secs.to_u64()
+                    if window_secs > 0u64 && !resume_query.is_empty() && dismissed_at > 0u64 &&
+                       now_ts >= dismissed_at && (now_ts - dismissed_at) <= window_secs {
+                        active_q = resume_query.clone()
+                        resumed = true
+                    }
+                }
+                PanelMode.Visible { query } => {
+                    active_q = query.clone()
+                }
+            }
+            state.mode = PanelMode.Visible { query: active_q.clone() }
+            out.push(LauncherEffect.SyncQuery { query: active_q.clone(), select_all: resumed })
+            out.push(LauncherEffect.RenderQuery { query: active_q.clone() })
+            out.push(LauncherEffect.PresentPanel)
+
+            if cfg_stamp != state.last_cfg_stamp {
+                state.last_cfg_stamp = cfg_stamp
+                out.push(LauncherEffect.ReloadConfig { force_walk: false })
+                out.push(LauncherEffect.RenderQuery { query: active_q })
+            }
+            if !state.home.is_empty() {
+                if state.cfg.default_folders {
+                    if state.last_recent_ts == 0u64 || now_ts >= state.last_recent_ts + 10u64 {
+                        state.last_recent_ts = now_ts
+                        out.push(LauncherEffect.StartRecentWalk)
+                    }
+                } else {
+                    out.push(LauncherEffect.ClearRecentIndex)
+                }
+                if now_ts >= state.last_refresh_ts + 30u64 {
+                    state.last_refresh_ts = now_ts
+                    out.push(LauncherEffect.StartAppsCheck)
+                }
+                if now_ts >= state.last_files_ts + 300u64 {
+                    state.last_files_ts = now_ts
+                    out.push(LauncherEffect.StartFileWalk)
+                }
+            }
+        }
+        LauncherEvent.Hidden { reason, now_ts } => {
+            state.cur_ts = now_ts
+            match state.mode {
+                PanelMode.Visible { query } => {
+                    match reason {
+                        DismissReason.Blur => {
+                            state.mode = PanelMode.Hidden { resume_query: query.clone(), dismissed_at: now_ts }
+                        }
+                        DismissReason.HotkeyToggle => {
+                            state.mode = PanelMode.Hidden { resume_query: query.clone(), dismissed_at: now_ts }
+                        }
+                        DismissReason.Escape => {
+                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "" })
+                        }
+                        DismissReason.Activated => {
+                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "" })
+                        }
+                    }
+                }
+                PanelMode.Hidden { .. } => {
+                    if reason is DismissReason.Escape || reason is DismissReason.Activated {
+                        state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                    }
+                }
+            }
+        }
+        LauncherEvent.QueryChanged { raw } => {
+            state.mode = PanelMode.Visible { query: raw.clone() }
+            out.push(LauncherEffect.RenderQuery { query: raw.clone() })
+        }
+        LauncherEvent.FilesReady => {
+            out.push(LauncherEffect.IngestFiles { rerender_query: file_rerender_query(state.mode) })
+        }
+        LauncherEvent.RecentReady => {
+            out.push(LauncherEffect.IngestRecent { rerender_query: file_rerender_query(state.mode) })
+        }
+        LauncherEvent.OpenConfigRequested => {
+            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+            out.push(LauncherEffect.HidePanel)
+            out.push(LauncherEffect.OpenUserConfig)
+        }
+        LauncherEvent.ConfigFileChanged { cfg_stamp, now_ts } => {
+            state.cur_ts = now_ts
+            if cfg_stamp != state.last_cfg_stamp {
+                state.last_cfg_stamp = cfg_stamp
+                out.push(LauncherEffect.ReloadConfig { force_walk: false })
+                if state.mode is PanelMode.Visible { query } {
+                    out.push(LauncherEffect.RenderQuery { query: query.clone() })
+                }
+            }
+        }
+        LauncherEvent.RefreshRequested { manual, cfg_stamp, now_ts } => {
+            state.cur_ts = now_ts
+            if manual || cfg_stamp != state.last_cfg_stamp {
+                state.last_cfg_stamp = cfg_stamp
+                out.push(LauncherEffect.ReloadConfig { force_walk: manual })
+            }
+            state.last_refresh_ts = now_ts
+            out.push(LauncherEffect.ReloadUsageAndIndex { now_ts: now_ts })
+            if !state.home.is_empty() {
+                if state.cfg.default_folders {
+                    state.last_recent_ts = now_ts
+                    out.push(LauncherEffect.StartRecentWalk)
+                } else {
+                    out.push(LauncherEffect.ClearRecentIndex)
+                }
+                if manual || now_ts >= state.last_files_ts + 300u64 {
+                    state.last_files_ts = now_ts
+                    out.push(LauncherEffect.StartFileWalk)
+                }
+            }
+            if state.mode is PanelMode.Visible { query } {
+                out.push(LauncherEffect.RenderQuery { query: query.clone() })
+            }
+        }
+        LauncherEvent.ActivateRow { row_index, now_ts } => {
+            if row_index < rows.len() {
+                state.cur_ts = now_ts
+                let row = clone_ui_row(rows[row_index])
+                let cur_q = active_query_of(state.mode)
+                if row_action_of(row.kind, row.target) is .Some(act) {
+                    match act {
+                        ItemAction.EnterFileSearch => {
+                            state.mode = PanelMode.Visible { query: "> " }
+                            out.push(LauncherEffect.SyncQuery { query: "> ", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "> " })
+                        }
+                        ItemAction.ReloadConfig => {
+                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                            state.last_refresh_ts = now_ts
+                            state.last_files_ts = now_ts
+                            out.push(LauncherEffect.HidePanel)
+                            out.push(LauncherEffect.ReloadConfig { force_walk: true })
+                            out.push(LauncherEffect.ReloadUsageAndIndex { now_ts: now_ts })
+                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "" })
+                        }
+                        _ => {
+                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                            out.push(LauncherEffect.HidePanel)
+                            out.push(LauncherEffect.ExecuteAction { action: act, row: row, query: cur_q, now_ts: now_ts })
+                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "" })
+                        }
+                    }
+                }
+            }
+        }
+        LauncherEvent.RowSecondary { op, row_index, now_ts } => {
+            if row_index < rows.len() {
+                state.cur_ts = now_ts
+                let row = clone_ui_row(rows[row_index])
+                let cur_q = active_query_of(state.mode)
+                match op {
+                    SecondaryOp.Tab => {
+                        if row_action_of(row.kind, row.target) is .Some(ItemAction.EnterFileSearch) {
+                            state.mode = PanelMode.Visible { query: "> " }
+                            out.push(LauncherEffect.SyncQuery { query: "> ", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "> " })
+                        } else if row.kind == 3u8 {
+                            let next_q = format_tab_path(state.home, row.target)
+                            state.mode = PanelMode.Visible { query: next_q.clone() }
+                            out.push(LauncherEffect.SyncQuery { query: next_q.clone(), select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: next_q })
+                        }
+                    }
+                    _ => {
+                        let caps = row_caps_of(row.kind, row.target)
+                        let allowed = match op {
+                            SecondaryOp.Reveal => (caps & cap_revealable()) != 0u32,
+                            SecondaryOp.Copy => (caps & cap_copyable()) != 0u32,
+                            SecondaryOp.QuickLook => (caps & cap_quicklookable()) != 0u32,
+                            SecondaryOp.Tab => false,
+                        }
+                        if allowed {
+                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                            out.push(LauncherEffect.HidePanel)
+                            out.push(LauncherEffect.ExecuteSecondary { op: op, row: row, query: cur_q, now_ts: now_ts })
+                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                            out.push(LauncherEffect.RenderQuery { query: "" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}

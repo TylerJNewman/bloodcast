@@ -742,3 +742,62 @@ test "query history normalization, exact vs prefix boosting, 500-row cap, and re
         assert has_new
     }
 }
+
+test "LauncherMachine transitions: atomic open order, 10s resume, recent throttle, and row capabilities" {
+    let cfg = default_config()
+    let st = make_launcher_state("/home/u", move cfg, 0u64, 100u64, 1000u64)
+    let empty_rows = Vec.new<UiRow>()
+
+    let e_show = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1005u64, cfg_stamp: 100u64 }, empty_rows)
+    assert e_show.len() >= 4u64
+    assert e_show[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+    assert e_show[1] is LauncherEffect.RenderQuery { query: "" }
+    assert e_show[2] is LauncherEffect.PresentPanel
+    assert e_show[3] is LauncherEffect.StartRecentWalk
+
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "chrome" }, empty_rows)
+    let e_hide = step_launcher(mut st, LauncherEvent.Hidden { reason: DismissReason.Blur, now_ts: 1008u64 }, empty_rows)
+    assert e_hide.is_empty()
+
+    let e_resume = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1012u64, cfg_stamp: 100u64 }, empty_rows)
+    assert e_resume.len() == 3u64
+    assert e_resume[0] is LauncherEffect.SyncQuery { query: "chrome", select_all: true }
+    assert e_resume[1] is LauncherEffect.RenderQuery { query: "chrome" }
+    assert e_resume[2] is LauncherEffect.PresentPanel
+
+    let _ = step_launcher(mut st, LauncherEvent.Hidden { reason: DismissReason.HotkeyToggle, now_ts: 1020u64 }, empty_rows)
+    let e_expired = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1035u64, cfg_stamp: 100u64 }, empty_rows)
+    assert e_expired[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 900, entry_idx: 0u64 })
+    rows.push(UiRow { kind: 0u8, name: "Google Chrome", target: "/Applications/Google Chrome.app", id: "app:/Applications/Google Chrome.app", score: 1000, entry_idx: 1u64 })
+    rows.push(UiRow { kind: 1u8, name: "GitHub", target: "open:https://github.com", id: "cmd:GitHub", score: 800, entry_idx: 2u64 })
+
+    let sf_caps = row_caps_of(1u8, "search files")
+    assert (sf_caps & cap_dismiss_on_activate()) == 0u32
+    assert (sf_caps & cap_tabbable()) != 0u32
+    let app_caps = row_caps_of(0u8, "/Applications/Google Chrome.app")
+    assert (app_caps & cap_dismiss_on_activate()) != 0u32
+    assert (app_caps & cap_revealable()) != 0u32
+    assert (app_caps & cap_copyable()) != 0u32
+    assert (app_caps & cap_quicklookable()) != 0u32
+    let url_caps = row_caps_of(1u8, "open:https://github.com")
+    assert (url_caps & cap_copyable()) != 0u32
+    assert (url_caps & cap_revealable()) == 0u32
+
+    let e_sf = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 0u64, now_ts: 1036u64 }, rows)
+    assert e_sf.len() == 2u64
+    assert e_sf[0] is LauncherEffect.SyncQuery { query: "> ", select_all: false }
+    assert e_sf[1] is LauncherEffect.RenderQuery { query: "> " }
+
+    let e_act = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 1u64, now_ts: 1037u64 }, rows)
+    assert e_act.len() == 4u64
+    assert e_act[0] is LauncherEffect.HidePanel
+    assert e_act[1] is LauncherEffect.ExecuteAction { .. }
+    assert e_act[2] is LauncherEffect.SyncQuery { query: "", select_all: false }
+    assert e_act[3] is LauncherEffect.RenderQuery { query: "" }
+
+    let e_after_act = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1038u64, cfg_stamp: 100u64 }, empty_rows)
+    assert e_after_act[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+}

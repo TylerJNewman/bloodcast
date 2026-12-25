@@ -38,13 +38,16 @@ typedef struct {
 static CGFloat g_panel_w = 640.0;
 static bc_theme_t g_theme;
 static int g_theme_ready = 0;
+static uint32_t g_theme_gen = 1u;
 static char g_cfg_hotkey[64] = "";
 static char g_active_hotkey[64] = "__unset__";
 static int g_hotkey_is_fallback = 0;
 static char g_cfg_placeholder[80] = "BloodCast";
-static uint32_t g_resume_secs = 10u;
-static NSString *g_resume_query = @"";
-static CFAbsoluteTime g_last_dismiss_time = 0.0;
+static uint32_t g_mode_flags = 0u;
+static int g_pending_select_all = 0;
+static CGFloat g_laid_out_w = 0.0;
+static CGFloat g_laid_out_h = 0.0;
+static id g_outside_click_monitor = nil;
 
 static dispatch_source_t g_cfg_watch_src = nil;
 static dispatch_source_t g_cfg_file_watch_src = nil;
@@ -55,6 +58,7 @@ static volatile int g_config_changed_flag = 0;
 static uint64_t g_cfg_debounce_gen = 0;
 
 static uint8_t g_result_kinds[BC_MAX_RESULTS];
+static uint32_t g_result_caps[BC_MAX_RESULTS];
 static int64_t g_result_scores[BC_MAX_RESULTS];
 static NSMutableArray<NSString *> *g_result_names = nil;
 static NSMutableArray<NSString *> *g_result_targets = nil;
@@ -146,7 +150,7 @@ static int bc_can_deliver_bg_ready(void) {
     if (g_panel == nil || !g_panel.isVisible) {
         return 1;
     }
-    return [g_current_query hasPrefix:@">"] ? 1 : 0;
+    return (g_mode_flags & BC_MODE_FILE_SEARCH) != 0u ? 1 : 0;
 }
 
 static int bc_can_deliver_apps_refresh(void) {
@@ -184,22 +188,31 @@ static void bc_emit_event(uint32_t ev, uint32_t row_idx) {
     bc_wake_app();
 }
 
-static void bc_dismiss_panel_visual(int clear_resume) {
+static void bc_stop_outside_click_watch(void) {
+    if (g_outside_click_monitor != nil) {
+        [NSEvent removeMonitor:g_outside_click_monitor];
+        g_outside_click_monitor = nil;
+    }
+}
+
+static void bc_dismiss_panel_visual(uint32_t reason, int emit_hidden) {
+    bc_stop_outside_click_watch();
     if (g_panel != nil && g_panel.isVisible) {
-        if (clear_resume) {
-            g_resume_query = @"";
-            g_last_dismiss_time = 0.0;
-        } else {
-            g_resume_query = g_current_query ?: @"";
-            g_last_dismiss_time = CFAbsoluteTimeGetCurrent();
-        }
         [g_panel orderOut:nil];
-        [CATransaction flush];
-    } else if (clear_resume) {
-        g_resume_query = @"";
-        g_last_dismiss_time = 0.0;
+        if (emit_hidden) {
+            bc_emit_event(BC_EV_HIDDEN, reason);
+        }
     }
     bc_wake_if_deferred_ready();
+}
+
+static void bc_start_outside_click_watch(void) {
+    bc_stop_outside_click_watch();
+    g_outside_click_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown)
+                                                                     handler:^(NSEvent *ev) {
+        (void)ev;
+        bc_dismiss_panel_visual(BC_DISMISS_BLUR, 1);
+    }];
 }
 
 void bc_hide_app_if_panel_hidden(void) {
@@ -208,22 +221,12 @@ void bc_hide_app_if_panel_hidden(void) {
     }
 }
 
-static int bc_should_dismiss_on_activate(uint32_t idx) {
-    if (idx >= g_result_count || idx >= (uint32_t)g_result_targets.count) {
-        return 1;
-    }
-    if (g_result_kinds[idx] == 1 && [g_result_targets[idx] isEqualToString:@"search files"]) {
-        return 0;
-    }
-    return 1;
-}
-
 static void bc_trigger_activate(uint32_t idx) {
     if (idx >= g_result_count) {
         return;
     }
-    if (bc_should_dismiss_on_activate(idx)) {
-        bc_dismiss_panel_visual(1);
+    if ((g_result_caps[idx] & BC_CAP_DISMISS_ON_ACTIVATE) != 0u) {
+        bc_dismiss_panel_visual(BC_DISMISS_ACTIVATED, 0);
     }
     bc_emit_event(BC_EV_ACTIVATE, idx);
 }
@@ -232,16 +235,15 @@ static void bc_trigger_path_action(uint32_t ev, uint32_t idx) {
     if (idx >= g_result_count) {
         return;
     }
-    uint8_t k = g_result_kinds[idx];
-    BOOL dismiss = (k == 0 || k == 2 || k == 3);
-    if (!dismiss && ev == BC_EV_COPY_PATH && k == 1 &&
-        idx < (uint32_t)g_result_targets.count &&
-        [g_result_targets[idx] hasPrefix:@"open:"]) {
-        dismiss = YES;
+    uint32_t cap = g_result_caps[idx];
+    uint32_t need = 0u;
+    if (ev == BC_EV_REVEAL) need = BC_CAP_REVEALABLE;
+    else if (ev == BC_EV_COPY_PATH) need = BC_CAP_COPYABLE;
+    else if (ev == BC_EV_QUICKLOOK) need = BC_CAP_QUICKLOOKABLE;
+    if (need == 0u || (cap & need) == 0u) {
+        return;
     }
-    if (dismiss) {
-        bc_dismiss_panel_visual(1);
-    }
+    bc_dismiss_panel_visual(BC_DISMISS_ACTIVATED, 0);
     bc_emit_event(ev, idx);
 }
 
@@ -404,6 +406,7 @@ static void bc_compute_theme(uint32_t theme_id, uint32_t accent_rgb, uint32_t ha
     bc_theme_apply_accent(&t, ar, ag, ab);
     g_theme = t;
     g_theme_ready = 1;
+    g_theme_gen++;
 }
 
 static void bc_ensure_theme(void) {
@@ -447,26 +450,26 @@ static NSImage *bc_droplet_image(CGFloat size, NSColor *fillColor) {
     return img;
 }
 
-static NSString *bc_symbol_for_cmd(NSString *target) {
-    if ([target isEqualToString:@"open config"]) return @"slider.horizontal.3";
-    if ([target isEqualToString:@"reload config"]) return @"arrow.clockwise";
-    if ([target hasPrefix:@"open:"]) {
-        NSString *rest = [target substringFromIndex:5];
-        if ([rest containsString:@"://"]) return @"globe";
-        return @"folder";
-    }
-    if ([target hasPrefix:@"shell:"]) return @"terminal";
-    if ([target containsString:@"search files"]) return @"folder.badge.magnifyingglass";
-    if ([target containsString:@"left half"]) return @"rectangle.lefthalf.filled";
-    if ([target containsString:@"right half"]) return @"rectangle.righthalf.filled";
-    if ([target containsString:@"top half"]) return @"rectangle.tophalf.filled";
-    if ([target containsString:@"bottom half"]) return @"rectangle.bottomhalf.filled";
-    if ([target containsString:@"maximize"]) return @"arrow.up.left.and.arrow.down.right";
-    if ([target containsString:@"center"]) return @"rectangle.center.inset.filled";
-    if ([target containsString:@"display"]) return @"display.2";
-    if ([target containsString:@"close"]) return @"xmark.rectangle";
-    if ([target containsString:@"kill"]) return @"bolt.slash.circle";
-    return @"macwindow";
+static NSString *bc_symbol_for_icon_id(uint32_t icon_id) {
+    static NSString *const SYMS[16] = {
+        @"macwindow",
+        @"slider.horizontal.3",
+        @"arrow.clockwise",
+        @"globe",
+        @"folder",
+        @"terminal",
+        @"folder.badge.magnifyingglass",
+        @"rectangle.lefthalf.filled",
+        @"rectangle.righthalf.filled",
+        @"rectangle.tophalf.filled",
+        @"rectangle.bottomhalf.filled",
+        @"arrow.up.left.and.arrow.down.right",
+        @"rectangle.center.inset.filled",
+        @"display.2",
+        @"xmark.rectangle",
+        @"bolt.slash.circle",
+    };
+    return SYMS[icon_id < 16u ? icon_id : 0u];
 }
 
 static NSString *bc_display_parent_path(NSString *target) {
@@ -494,12 +497,15 @@ static NSString *bc_display_parent_path(NSString *target) {
     return parent;
 }
 
-static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
+static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target) {
     if (g_icon_cache == nil) {
         g_icon_cache = [NSMutableDictionary dictionary];
     }
+    uint32_t icon_id = (caps >> 8) & 0xFu;
     NSString *key = nil;
-    if (kind == 2 && target.length > 0) {
+    if (kind == 1) {
+        key = [NSString stringWithFormat:@"cmd:%u", icon_id];
+    } else if (kind == 2 && target.length > 0) {
         NSString *ext = target.pathExtension.lowercaseString;
         if ([ext isEqualToString:@"app"] || [ext isEqualToString:@"icns"]) {
             key = [NSString stringWithFormat:@"2:%@", target];
@@ -528,7 +534,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
         img = [[NSWorkspace sharedWorkspace] iconForFile:target];
     }
     if (img == nil) {
-        NSString *sym = bc_symbol_for_cmd(target);
+        NSString *sym = bc_symbol_for_icon_id(icon_id);
         if (@available(macOS 11.0, *)) {
             NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:14.0 weight:NSFontWeightMedium];
             img = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil] imageWithSymbolConfiguration:cfg];
@@ -557,6 +563,10 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 
 @interface BloodCastRowView : NSView
 @property (nonatomic, assign) uint32_t rowIndex;
+@property (nonatomic, assign) int lastSelected;
+@property (nonatomic, assign) uint8_t lastKind;
+@property (nonatomic, assign) CGFloat lastRowW;
+@property (nonatomic, assign) uint32_t lastThemeGen;
 @property (nonatomic, strong) NSView *accentBar;
 @property (nonatomic, strong) NSView *iconBg;
 @property (nonatomic, strong) NSImageView *iconView;
@@ -571,6 +581,10 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
     self = [super initWithFrame:frame];
     if (self != nil) {
         self.rowIndex = idx;
+        self.lastSelected = -1;
+        self.lastKind = 255;
+        self.lastRowW = -1.0;
+        self.lastThemeGen = 0u;
         self.wantsLayer = YES;
         self.layer.cornerRadius = 10.0;
         self.layer.masksToBounds = YES;
@@ -621,9 +635,21 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
 
 - (void)applySelected:(BOOL)selected kind:(uint8_t)kind {
     bc_ensure_theme();
+    CGFloat rowW = self.bounds.size.width > 100.0 ? self.bounds.size.width : (g_panel_w - 20.0);
+    int selInt = selected ? 1 : 0;
+    if (self.lastSelected == selInt && self.lastKind == kind &&
+        self.lastRowW == rowW && self.lastThemeGen == g_theme_gen) {
+        return;
+    }
+    self.lastSelected = selInt;
+    self.lastKind = kind;
+    self.lastRowW = rowW;
+    self.lastThemeGen = g_theme_gen;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
-    CGFloat rowW = self.bounds.size.width > 100.0 ? self.bounds.size.width : (g_panel_w - 20.0);
     self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.iconBg.layer.backgroundColor = bc_rgba(g_theme.cmd_bg_r, g_theme.cmd_bg_g, g_theme.cmd_bg_b, g_theme.cmd_bg_a).CGColor;
     self.returnHint.textColor = bc_rgba(g_theme.hint_r, g_theme.hint_g, g_theme.hint_b, g_theme.hint_a);
@@ -674,6 +700,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
             self.iconView.contentTintColor = nil;
         }
     }
+    [CATransaction commit];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -715,28 +742,34 @@ static void bc_position_panel_for_height(CGFloat totalH) {
     if (y < vf.origin.y + 40.0) {
         y = vf.origin.y + 40.0;
     }
-    [g_panel setFrame:NSMakeRect(x, y, pw, totalH) display:YES];
-
-    NSView *cv = g_panel.contentView;
-    if (g_tint_view != nil) {
-        g_tint_view.frame = cv.bounds;
-    }
-    if (g_bg_gradient != nil) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        g_bg_gradient.frame = cv.bounds;
-        if (g_top_sheen != nil) {
-            g_top_sheen.frame = NSMakeRect(24, totalH - 1.5, pw - 48, 1.5);
-        }
-        [CATransaction commit];
+    NSRect targetFrame = NSMakeRect(x, y, pw, totalH);
+    if (!NSEqualRects(g_panel.frame, targetFrame)) {
+        [g_panel setFrame:targetFrame display:NO];
     }
 
     CGFloat headerY = totalH - BC_HEADER_H;
-    g_search_field.frame = NSMakeRect(48, headerY + 13, pw - 68, 30);
-    g_divider_top.frame = NSMakeRect(16, headerY, pw - 32, 1);
-
-    if (g_droplet_view != nil) {
-        g_droplet_view.frame = NSMakeRect(18, headerY + 19, 20, 20);
+    if (pw != g_laid_out_w || totalH != g_laid_out_h) {
+        g_laid_out_w = pw;
+        g_laid_out_h = totalH;
+        NSView *cv = g_panel.contentView;
+        if (g_tint_view != nil) {
+            g_tint_view.frame = cv.bounds;
+        }
+        if (g_bg_gradient != nil) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            g_bg_gradient.frame = cv.bounds;
+            if (g_top_sheen != nil) {
+                g_top_sheen.frame = NSMakeRect(24, totalH - 1.5, pw - 48, 1.5);
+            }
+            [CATransaction commit];
+        }
+        g_search_field.frame = NSMakeRect(48, headerY + 13, pw - 68, 30);
+        g_divider_top.frame = NSMakeRect(16, headerY, pw - 32, 1);
+        if (g_droplet_view != nil) {
+            g_droplet_view.frame = NSMakeRect(18, headerY + 19, 20, 20);
+        }
+        g_empty_label.frame = NSMakeRect(20, 18, pw - 40, 22);
     }
 
     CGFloat listTop = headerY - BC_LIST_PAD;
@@ -744,13 +777,15 @@ static void bc_position_panel_for_height(CGFloat totalH) {
         BloodCastRowView *rv = g_row_views[i];
         if (i < g_result_count) {
             CGFloat ry = listTop - (CGFloat)(i + 1) * BC_ROW_H;
-            rv.frame = NSMakeRect(10, ry, pw - 20, BC_ROW_H);
+            NSRect rf = NSMakeRect(10, ry, pw - 20, BC_ROW_H);
+            if (!NSEqualRects(rv.frame, rf)) {
+                rv.frame = rf;
+            }
             rv.hidden = NO;
         } else {
             rv.hidden = YES;
         }
     }
-    g_empty_label.frame = NSMakeRect(20, 18, pw - 40, 22);
     bc_refresh_selection_visuals();
 }
 
@@ -759,45 +794,44 @@ static void bc_capture_prev_app(void) {
     pid_t self_pid = getpid();
     if (front != nil && front.processIdentifier > 0 && front.processIdentifier != self_pid) {
         g_prev_pid = front.processIdentifier;
-    } else {
-        g_prev_pid = 0;
     }
 }
 
-static void bc_show_panel(void) {
+static void bc_request_show_panel(void) {
     if (g_panel == nil) {
         return;
     }
     bc_capture_prev_app();
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    BOOL resume = (g_resume_secs > 0u &&
-                   g_resume_query != nil &&
-                   g_resume_query.length > 0 &&
-                   g_last_dismiss_time > 0.0 &&
-                   (now - g_last_dismiss_time) <= (double)g_resume_secs);
-    if (resume) {
-        g_current_query = g_resume_query;
-        g_search_field.stringValue = g_resume_query;
-    } else {
-        g_current_query = @"";
-        g_search_field.stringValue = @"";
-    }
-    g_resume_query = @"";
-    g_last_dismiss_time = 0.0;
-    g_selected = 0;
-    bc_position_panel_for_height(g_panel.frame.size.height);
-    [NSApp activateIgnoringOtherApps:YES];
-    [g_panel makeKeyAndOrderFront:nil];
-    [g_panel makeFirstResponder:g_search_field];
-    NSText *editor = [g_panel fieldEditor:YES forObject:g_search_field];
-    if ([editor isKindOfClass:[NSTextView class]]) {
-        bc_ensure_theme();
-        [(NSTextView *)editor setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
-        if (resume) {
-            [editor selectAll:nil];
-        }
-    }
     bc_emit_event(BC_EV_SHOW, 0);
+}
+
+void bc_ui_present_panel(void) {
+    if (g_panel == nil) {
+        return;
+    }
+    @autoreleasepool {
+        bc_position_panel_for_height(g_panel.frame.size.height);
+        [g_panel makeKeyAndOrderFront:nil];
+        [g_panel makeFirstResponder:g_search_field];
+        NSText *editor = [g_panel fieldEditor:YES forObject:g_search_field];
+        if ([editor isKindOfClass:[NSTextView class]]) {
+            bc_ensure_theme();
+            [(NSTextView *)editor setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
+            if (g_pending_select_all && g_search_field.stringValue.length > 0) {
+                [editor selectAll:nil];
+            } else {
+                editor.selectedRange = NSMakeRange(g_search_field.stringValue.length, 0);
+            }
+        }
+        g_pending_select_all = 0;
+        [g_panel displayIfNeeded];
+        [CATransaction flush];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_panel != nil && g_panel.isVisible) {
+                bc_start_outside_click_watch();
+            }
+        });
+    }
 }
 
 static void bc_toggle_panel(void) {
@@ -805,10 +839,9 @@ static void bc_toggle_panel(void) {
         return;
     }
     if (g_panel.isVisible) {
-        bc_dismiss_panel_visual(0);
-        [NSApp hide:nil];
+        bc_dismiss_panel_visual(BC_DISMISS_HOTKEY, 1);
     } else {
-        bc_show_panel();
+        bc_request_show_panel();
     }
 }
 
@@ -819,7 +852,7 @@ static void bc_toggle_panel(void) {
 }
 
 - (BOOL)canBecomeMainWindow {
-    return YES;
+    return NO;
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -837,8 +870,7 @@ static void bc_toggle_panel(void) {
             g_selected = 0;
             bc_emit_event(BC_EV_QUERY, 0);
         } else {
-            bc_dismiss_panel_visual(1);
-            [NSApp hide:nil];
+            bc_dismiss_panel_visual(BC_DISMISS_ESCAPE, 1);
         }
         return;
     }
@@ -944,7 +976,7 @@ static void bc_toggle_panel(void) {
             return YES;
         }
         if (ch == ',') {
-            bc_dismiss_panel_visual(1);
+            bc_dismiss_panel_visual(BC_DISMISS_ACTIVATED, 0);
             bc_emit_event(BC_EV_OPEN_CONFIG, 0);
             return YES;
         }
@@ -989,13 +1021,17 @@ static void bc_toggle_panel(void) {
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     (void)notification;
-    bc_dismiss_panel_visual(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_panel != nil && g_panel.isVisible && !g_panel.isKeyWindow) {
+            bc_dismiss_panel_visual(BC_DISMISS_BLUR, 1);
+        }
+    });
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
-    bc_show_panel();
+    bc_request_show_panel();
     return YES;
 }
 
@@ -1044,8 +1080,7 @@ static void bc_toggle_panel(void) {
             g_selected = 0;
             bc_emit_event(BC_EV_QUERY, 0);
         } else {
-            bc_dismiss_panel_visual(1);
-            [NSApp hide:nil];
+            bc_dismiss_panel_visual(BC_DISMISS_ESCAPE, 1);
         }
         return YES;
     }
@@ -1054,7 +1089,7 @@ static void bc_toggle_panel(void) {
 
 - (void)menuOpen:(id)sender {
     (void)sender;
-    bc_show_panel();
+    bc_request_show_panel();
 }
 
 - (void)menuRefresh:(id)sender {
@@ -1320,6 +1355,7 @@ static void bc_build_panel(void) {
     g_panel.hasShadow = YES;
     g_panel.hidesOnDeactivate = NO;
     g_panel.movableByWindowBackground = YES;
+    g_panel.animationBehavior = NSWindowAnimationBehaviorNone;
     g_panel.delegate = g_delegate;
 
     NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, g_panel_w, initH)];
@@ -1378,6 +1414,10 @@ static void bc_build_panel(void) {
 
     g_panel.contentView = vev;
     bc_apply_theme_to_views();
+    [g_panel setAlphaValue:0.0];
+    [g_panel orderFrontRegardless];
+    [g_panel orderOut:nil];
+    [g_panel setAlphaValue:1.0];
 }
 
 static void bc_setup_status_bar(void) {
@@ -1655,7 +1695,7 @@ int32_t bc_ui_init(uint32_t open_immediately) {
         g_initialized = 1;
 
         if (open_immediately != 0) {
-            bc_show_panel();
+            bc_request_show_panel();
         }
     }
     return 0;
@@ -1744,6 +1784,7 @@ void bc_ui_clear_results(void) {
 
 void bc_ui_push_result(
     uint8_t kind,
+    uint32_t caps,
     const uint8_t *name_ptr,
     size_t name_len,
     const uint8_t *target_ptr,
@@ -1761,6 +1802,7 @@ void bc_ui_push_result(
             ? ([[NSString alloc] initWithBytes:target_ptr length:target_len encoding:NSUTF8StringEncoding] ?: @"")
             : @"";
         g_result_kinds[g_result_count] = kind;
+        g_result_caps[g_result_count] = caps;
         g_result_scores[g_result_count] = score;
         [g_result_names addObject:name];
         [g_result_targets addObject:target];
@@ -1768,19 +1810,27 @@ void bc_ui_push_result(
     }
 }
 
-void bc_ui_render_results(void) {
+void bc_ui_render_results(uint32_t mode_flags) {
     @autoreleasepool {
+        g_mode_flags = mode_flags;
         if (g_selected >= (int32_t)g_result_count) {
             g_selected = 0;
         }
         for (uint32_t i = 0; i < g_result_count; i++) {
             BloodCastRowView *rv = g_row_views[i];
-            rv.titleLabel.stringValue = g_result_names[i];
-            rv.iconView.image = bc_icon_for_result(g_result_kinds[i], g_result_targets[i]);
-            if (g_result_kinds[i] == 2 || g_result_kinds[i] == 3) {
-                rv.pathLabel.stringValue = bc_display_parent_path(g_result_targets[i]);
-            } else {
-                rv.pathLabel.stringValue = @"";
+            NSString *nm = g_result_names[i];
+            if (![rv.titleLabel.stringValue isEqualToString:nm]) {
+                rv.titleLabel.stringValue = nm;
+            }
+            NSImage *icon = bc_icon_for_result(g_result_kinds[i], g_result_caps[i], g_result_targets[i]);
+            if (rv.iconView.image != icon) {
+                rv.iconView.image = icon;
+            }
+            NSString *pstr = (g_result_kinds[i] == 2 || g_result_kinds[i] == 3)
+                ? bc_display_parent_path(g_result_targets[i])
+                : @"";
+            if (![rv.pathLabel.stringValue isEqualToString:pstr]) {
+                rv.pathLabel.stringValue = pstr;
             }
         }
         bc_refresh_selection_visuals();
@@ -1793,41 +1843,40 @@ void bc_ui_render_results(void) {
 
 void bc_ui_hide(void) {
     @autoreleasepool {
-        bc_dismiss_panel_visual(1);
-        uint64_t gen = g_launch_gen;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (gen == g_launch_gen) {
-                bc_hide_app_if_panel_hidden();
-            }
-        });
+        bc_dismiss_panel_visual(BC_DISMISS_ACTIVATED, 0);
     }
 }
 
-void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len) {
+void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len, uint32_t select_all) {
     @autoreleasepool {
         NSString *q = (query_ptr != NULL && query_len > 0)
             ? ([[NSString alloc] initWithBytes:query_ptr length:query_len encoding:NSUTF8StringEncoding] ?: @"")
             : @"";
         g_current_query = q;
         g_selected = 0;
+        g_pending_select_all = (select_all != 0u) ? 1 : 0;
         if (g_search_field != nil) {
             g_search_field.stringValue = q;
-            NSText *editor = g_search_field.currentEditor ?: [g_panel fieldEditor:YES forObject:g_search_field];
-            if (editor != nil) {
-                editor.string = q;
-                editor.selectedRange = NSMakeRange(q.length, 0);
+            if (g_panel != nil && g_panel.isVisible) {
+                NSText *editor = g_search_field.currentEditor ?: [g_panel fieldEditor:YES forObject:g_search_field];
+                if (editor != nil) {
+                    editor.string = q;
+                    if (select_all != 0u && q.length > 0) {
+                        [editor selectAll:nil];
+                    } else {
+                        editor.selectedRange = NSMakeRange(q.length, 0);
+                    }
+                }
+                g_pending_select_all = 0;
             }
         }
         bc_wake_if_deferred_ready();
     }
 }
 
-void bc_ui_set_resume_secs(uint32_t secs) {
-    g_resume_secs = secs > 3600u ? 3600u : secs;
-}
-
 void bc_ui_shutdown(void) {
     atomic_store(&g_should_stop, 1);
+    bc_stop_outside_click_watch();
     bc_actions_shutdown();
     if (g_hotkey_ref != NULL) {
         UnregisterEventHotKey(g_hotkey_ref);
@@ -1864,8 +1913,54 @@ void bc_ui_shutdown(void) {
     g_ev_head = 0;
     g_ev_tail = 0;
     g_ev_count = 0;
+    g_mode_flags = 0u;
+    g_pending_select_all = 0;
+    g_laid_out_w = 0.0;
+    g_laid_out_h = 0.0;
     g_files_ready_flag = 0;
     g_recent_ready_flag = 0;
     g_apps_refresh_flag = 0;
     g_initialized = 0;
+}
+
+static const bc_ui_api_t G_UI_API = {
+    .abi_version = BC_UI_ABI_VERSION,
+    .apply_config = bc_ui_apply_config,
+    .set_walk_config = bc_ui_set_walk_config,
+    .watch_config = bc_ui_watch_config,
+    .config_stamp = bc_ui_config_stamp,
+    .init = bc_ui_init,
+    .wait_event = bc_ui_wait_event,
+    .clear_results = bc_ui_clear_results,
+    .push_result = bc_ui_push_result,
+    .render_results = bc_ui_render_results,
+    .present_panel = bc_ui_present_panel,
+    .hide = bc_ui_hide,
+    .set_query = bc_ui_set_query,
+    .open_app = bc_ui_open_app,
+    .open_path = bc_ui_open_path,
+    .open_url = bc_ui_open_url,
+    .run_shell_cmd = bc_ui_run_shell_cmd,
+    .open_text_file = bc_ui_open_text_file,
+    .reveal_path = bc_ui_reveal_path,
+    .quicklook_path = bc_ui_quicklook_path,
+    .copy_text = bc_ui_copy_text,
+    .run_window_cmd = bc_ui_run_window_cmd,
+    .files_start = bc_ui_files_start,
+    .files_len = bc_ui_files_len,
+    .files_copy = bc_ui_files_copy,
+    .recent_start = bc_ui_recent_start,
+    .recent_copy = bc_ui_recent_copy,
+    .record_usage_async = bc_ui_record_usage_async,
+    .frecency_pending = bc_ui_frecency_pending,
+    .persist_errors = bc_ui_persist_errors,
+    .apps_check_start = bc_ui_apps_check_start,
+    .shutdown = bc_ui_shutdown,
+};
+
+const bc_ui_api_t *bc_ui_api(uint32_t expected_version) {
+    if (expected_version != BC_UI_ABI_VERSION) {
+        return NULL;
+    }
+    return &G_UI_API;
 }

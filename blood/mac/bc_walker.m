@@ -131,41 +131,11 @@ typedef struct {
 
 static void bc_write_files_cache_bg(const char *home, size_t hlen, uint64_t walk_sig, const uint8_t *blob, size_t blob_len) {
     if (home == NULL || hlen == 0 || blob == NULL || blob_len < 4) return;
-    char d1[4096], d2[4096], d3[4096], final_p[4096], tmp_p[4096];
-    if (snprintf(d1, sizeof(d1), "%.*s/.local", (int)hlen, home) >= (int)sizeof(d1)) return;
-    if (snprintf(d2, sizeof(d2), "%.*s/.local/state", (int)hlen, home) >= (int)sizeof(d2)) return;
-    if (snprintf(d3, sizeof(d3), "%.*s/.local/state/bloodcast", (int)hlen, home) >= (int)sizeof(d3)) return;
-    if (snprintf(final_p, sizeof(final_p), "%s/files.bin", d3) >= (int)sizeof(final_p)) return;
-    mkdir(d1, 0700);
-    mkdir(d2, 0700);
-    mkdir(d3, 0700);
-    chmod(d3, 0700);
-
-    int fd = -1;
-    pid_t pid = getpid();
-    for (int attempt = 0; attempt < 16; attempt++) {
-        if (snprintf(tmp_p, sizeof(tmp_p), "%s/files.bin.tmp.%d.%d", d3, (int)pid, attempt) >= (int)sizeof(tmp_p)) return;
-        fd = open(tmp_p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd >= 0) break;
-    }
-    if (fd < 0) return;
-
+    char final_p[4096];
+    if (snprintf(final_p, sizeof(final_p), "%.*s/.local/state/bloodcast/files.bin", (int)hlen, home) >= (int)sizeof(final_p)) return;
     uint8_t hdr[16] = { 'B', 'C', 'F', 'I', 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(hdr + 8, &walk_sig, 8);
-    int ok = 1;
-    ssize_t w0 = write(fd, hdr, 16);
-    if (w0 != 16) ok = 0;
-    size_t off = 0;
-    while (ok && off < blob_len) {
-        ssize_t w = write(fd, blob + off, blob_len - off);
-        if (w <= 0) { ok = 0; break; }
-        off += (size_t)w;
-    }
-    if (ok && fsync(fd) != 0) ok = 0;
-    if (close(fd) != 0) ok = 0;
-    if (!ok || rename(tmp_p, final_p) != 0) {
-        unlink(tmp_p);
-    }
+    (void)bc_write_file_atomic(final_p, hdr, 16, blob, blob_len);
 }
 
 static void bc_run_file_walk(const char *home) {

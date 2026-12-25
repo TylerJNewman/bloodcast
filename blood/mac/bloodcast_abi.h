@@ -5,6 +5,10 @@
 #include <stdint.h>
 
 enum {
+    BC_UI_ABI_VERSION = 6,
+};
+
+enum {
     BC_EV_QUIT = 0,
     BC_EV_QUERY = 1,
     BC_EV_ACTIVATE = 2,
@@ -18,6 +22,26 @@ enum {
     BC_EV_RECENT_READY = 10,
     BC_EV_CONFIG_CHANGED = 11,
     BC_EV_OPEN_CONFIG = 12,
+    BC_EV_HIDDEN = 13,
+};
+
+enum {
+    BC_DISMISS_BLUR = 0,
+    BC_DISMISS_HOTKEY = 1,
+    BC_DISMISS_ESCAPE = 2,
+    BC_DISMISS_ACTIVATED = 3,
+};
+
+enum {
+    BC_CAP_DISMISS_ON_ACTIVATE = 1u << 0,
+    BC_CAP_REVEALABLE = 1u << 1,
+    BC_CAP_COPYABLE = 1u << 2,
+    BC_CAP_QUICKLOOKABLE = 1u << 3,
+    BC_CAP_TABBABLE = 1u << 4,
+};
+
+enum {
+    BC_MODE_FILE_SEARCH = 1u << 0,
 };
 
 typedef struct {
@@ -25,6 +49,86 @@ typedef struct {
     uint32_t query_len;
     uint32_t row_index;
 } bc_ui_event_t;
+
+typedef struct {
+    uint32_t abi_version;
+    void (*apply_config)(
+        const uint8_t *hotkey_ptr,
+        size_t hotkey_len,
+        uint32_t theme_id,
+        uint32_t accent_rgb,
+        uint32_t has_accent,
+        uint32_t bg_rgb,
+        uint32_t has_bg,
+        const uint8_t *placeholder_ptr,
+        size_t placeholder_len,
+        uint32_t panel_width
+    );
+    void (*set_walk_config)(
+        uint32_t use_defaults,
+        uint64_t walk_sig,
+        const uint8_t *folders_ptr,
+        size_t folders_len,
+        const uint8_t *skips_ptr,
+        size_t skips_len
+    );
+    void (*watch_config)(const uint8_t *dir_ptr, size_t dir_len);
+    uint64_t (*config_stamp)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*init)(uint32_t open_immediately);
+    int32_t (*wait_event)(uint8_t *query_buf, size_t query_cap, bc_ui_event_t *out_ev);
+    void (*clear_results)(void);
+    void (*push_result)(
+        uint8_t kind,
+        uint32_t caps,
+        const uint8_t *name_ptr,
+        size_t name_len,
+        const uint8_t *target_ptr,
+        size_t target_len,
+        int64_t score
+    );
+    void (*render_results)(uint32_t mode_flags);
+    void (*present_panel)(void);
+    void (*hide)(void);
+    void (*set_query)(const uint8_t *query_ptr, size_t query_len, uint32_t select_all);
+    int32_t (*open_app)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*open_path)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*open_url)(const uint8_t *target_ptr, size_t target_len);
+    int32_t (*run_shell_cmd)(const uint8_t *cmd_ptr, size_t cmd_len);
+    int32_t (*open_text_file)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*reveal_path)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*quicklook_path)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*copy_text)(const uint8_t *text_ptr, size_t text_len);
+    int32_t (*run_window_cmd)(const uint8_t *cmd_ptr, size_t cmd_len);
+    void (*files_start)(const uint8_t *home_ptr, size_t home_len);
+    uint64_t (*files_len)(void);
+    uint64_t (*files_copy)(uint8_t *buf_ptr, size_t buf_cap);
+    void (*recent_start)(const uint8_t *home_ptr, size_t home_len);
+    uint64_t (*recent_copy)(uint8_t *buf_ptr, size_t buf_cap);
+    void (*record_usage_async)(
+        const uint8_t *frec_path_ptr,
+        size_t frec_path_len,
+        const uint8_t *qh_path_ptr,
+        size_t qh_path_len,
+        const uint8_t *id_ptr,
+        size_t id_len,
+        const uint8_t *norm_q_ptr,
+        size_t norm_q_len,
+        uint64_t now_ts
+    );
+    uint32_t (*frecency_pending)(void);
+    uint32_t (*persist_errors)(void);
+    void (*apps_check_start)(
+        const uint8_t *home_ptr,
+        size_t home_len,
+        const uint8_t *frec_ptr,
+        size_t frec_len
+    );
+    void (*shutdown)(void);
+} bc_ui_api_t;
+
+typedef const bc_ui_api_t *(*bc_ui_api_fn_t)(uint32_t expected_version);
+
+const bc_ui_api_t *bc_ui_api(uint32_t expected_version);
 
 uint32_t bc_is_app_bundle(void);
 void bc_ui_apply_config(
@@ -50,23 +154,21 @@ void bc_ui_set_walk_config(
 void bc_ui_watch_config(const uint8_t *dir_ptr, size_t dir_len);
 uint64_t bc_ui_config_stamp(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_init(uint32_t open_immediately);
-int32_t bc_ui_wait_event(
-    uint8_t *query_buf,
-    size_t query_cap,
-    bc_ui_event_t *out_ev
-);
+int32_t bc_ui_wait_event(uint8_t *query_buf, size_t query_cap, bc_ui_event_t *out_ev);
 void bc_ui_clear_results(void);
 void bc_ui_push_result(
     uint8_t kind,
+    uint32_t caps,
     const uint8_t *name_ptr,
     size_t name_len,
     const uint8_t *target_ptr,
     size_t target_len,
     int64_t score
 );
-void bc_ui_render_results(void);
+void bc_ui_render_results(uint32_t mode_flags);
+void bc_ui_present_panel(void);
 void bc_ui_hide(void);
-void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len);
+void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len, uint32_t select_all);
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len);
@@ -81,24 +183,19 @@ uint64_t bc_ui_files_len(void);
 uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap);
 void bc_ui_recent_start(const uint8_t *home_ptr, size_t home_len);
 uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap);
-void bc_ui_record_frecency_async(
-    const uint8_t *path_ptr,
-    size_t path_len,
+void bc_ui_record_usage_async(
+    const uint8_t *frec_path_ptr,
+    size_t frec_path_len,
+    const uint8_t *qh_path_ptr,
+    size_t qh_path_len,
     const uint8_t *id_ptr,
     size_t id_len,
+    const uint8_t *norm_q_ptr,
+    size_t norm_q_len,
     uint64_t now_ts
 );
-void bc_ui_record_query_history_async(
-    const uint8_t *path_ptr,
-    size_t path_len,
-    const uint8_t *query_ptr,
-    size_t query_len,
-    const uint8_t *id_ptr,
-    size_t id_len,
-    uint64_t now_ts
-);
-void bc_ui_set_resume_secs(uint32_t secs);
 uint32_t bc_ui_frecency_pending(void);
+uint32_t bc_ui_persist_errors(void);
 void bc_ui_apps_check_start(
     const uint8_t *home_ptr,
     size_t home_len,
