@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    env:
+      BLOOD_VER: "0.0.22"
+      BLOOD_SHA256: "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood/toolchains/v0.0.22
+          key: blood-v0.0.22-macos-arm64
+
+      - name: Install Blood 0.0.22
+        run: |
+          set -euo pipefail
+          TC_DIR="$HOME/.blood/toolchains/v${BLOOD_VER}"
+          if [[ ! -x "$TC_DIR/blood" ]]; then
+            TMP_TAR="$(mktemp /tmp/blood-XXXXXX.tar.gz)"
+            trap 'rm -f "$TMP_TAR"' EXIT
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-macos-arm64.tar.gz" \
+              -o "$TMP_TAR"
+            echo "${BLOOD_SHA256}  ${TMP_TAR}" | shasum -a 256 -c -
+            mkdir -p "$TC_DIR"
+            tar -xzf "$TMP_TAR" -C "$TC_DIR"
+            chmod +x "$TC_DIR/blood"
+          fi
+          mkdir -p "$HOME/.blood/bin"
+          ln -sfn "toolchains/v${BLOOD_VER}" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Build and run Blood unit tests
+        run: bash build.sh
+
+      - name: Run Blood lint with zero warnings
+        run: |
+          set -euo pipefail
+          cd blood
+          LINT_OUT="$("$HOME/.blood/bin/blood" lint 2>&1)"
+          printf '%s\n' "$LINT_OUT"
+          if printf '%s\n' "$LINT_OUT" | grep -qE ': (warning|error) '; then
+            exit 1
+          fi
+
+      - name: Verify headless CLI dynamic linkage
+        run: |
+          set -euo pipefail
+          LIBS="$(otool -L blood/bloodcast | tail -n +2 | awk '{print $1}')"
+          printf '%s\n' "$LIBS"
+          if [[ "$LIBS" != "/usr/lib/libSystem.B.dylib" ]]; then
+            echo "Unexpected linkage in blood/bloodcast" >&2
+            exit 1
+          fi
+
+      - name: Run concurrency and crash-safety suite
+        run: python3 eval/test_concurrency.py blood/bloodcast
+
+      - name: Run v1 benchmark and quality suite
+        run: |
+          set -euo pipefail
+          python3 eval/run_eval.py --passes 2 --iters 20 --include-test --arm blood-v4=blood/bloodcast::--mode::v4
+
+      - name: Run v2 60-case quality suite
+        run: |
+          set -euo pipefail
+          OUT="$(python3 eval/run_eval_v2.py --variant ci --passes 2 --skip-ui --no-report --flow-dir /tmp/bc-ci-eval)"
+          printf '%s\n' "$OUT"
+          python3 -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          total = d["train"]["pass_hits"] + d["val"]["pass_hits"] + d["test"]["pass_hits"]
+          n = d["train"]["n"] + d["val"]["n"] + d["test"]["n"]
+          assert total == n == 60, f"expected 60/60, got {total}/{n}"
+          ' "$OUT"
+
+      - name: Validate Homebrew Cask syntax
+        run: ruby -c Casks/bloodcast.rb

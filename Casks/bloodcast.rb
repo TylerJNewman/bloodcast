@@ -1,6 +1,6 @@
 cask "bloodcast" do
-  version "0.4.0"
-  sha256 "9fbc273df8e90e2e3a0b2d5a01f6167166eafe31ae58d47444652889b6d60295"
+  version "0.5.0"
+  sha256 "9944bbcefa1501eb661f625766e337af7f74d201d95106f4b75975265cddf2f5"
 
   url "https://github.com/TylerJNewman/bloodcast/releases/download/v#{version}/BloodCast-v#{version}-macos-arm64.zip"
   name "BloodCast"

@@ -1,0 +1,512 @@
+namespace bloodcast
+
+
+@inline
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+@inline
+priv fn is_upper_ascii(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+@inline
+priv fn is_lower_ascii(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+@inline
+priv fn is_alnum_ascii(b: u8) -> bool {
+    is_upper_ascii(b) || is_lower_ascii(b) || (b >= 48u8 && b <= 57u8)
+}
+
+@inline
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+@inline
+priv fn alnum_bucket(b: u8) -> u64 {
+    let lo = to_lower_ascii(b)
+    if lo >= 97u8 && lo <= 122u8 {
+        (lo - 97u8).to_u64()
+    } else if lo >= 48u8 && lo <= 57u8 {
+        26u64 + (lo - 48u8).to_u64()
+    } else {
+        36u64
+    }
+}
+
+@inline
+priv fn low_bits_mask(n: u64) -> u64 {
+    if n >= 64u64 {
+        0xFFFFFFFFFFFFFFFFu64
+    } else if n == 0u64 {
+        0u64
+    } else {
+        (1u64 << n) - 1u64
+    }
+}
+
+priv fn has_control_bytes(xs: [u8]) -> bool {
+    let i: u64 = 0
+    let n = xs.len
+    while i < n {
+        let c = xs[i]
+        if c < 32u8 || c == 127u8 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn has_control_byte(s: str) -> bool {
+    has_control_bytes(s)
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn bytes_lt(a: [u8], b: [u8]) -> bool {
+    let al = a.len
+    let bl = b.len
+    let lim = if al < bl { al } else { bl }
+    let i: u64 = 0
+    while i < lim {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i += 1
+    }
+    al < bl
+}
+
+@overflow(wrap)
+priv fn fnv1a_step(h: u64, xs: [u8]) -> u64 {
+    let acc = h
+    let i: u64 = 0
+    while i < xs.len {
+        acc = (acc ^ xs[i].to_u64()) * 1099511628211u64
+        i += 1
+    }
+    acc
+}
+
+priv fn fnv1a_str(s: str) -> u64 {
+    fnv1a_step(14695981039346656037u64, s)
+}
+
+priv fn fnv1a_id(kind_s: [u8], key: [u8]) -> u64 {
+    let h = fnv1a_step(14695981039346656037u64, kind_s)
+    let h2 = fnv1a_step(h, ":")
+    fnv1a_step(h2, key)
+}
+
+priv fn kind_prefix(kind: u8) -> str {
+    if kind == 0u8 { "app" } else if kind == 1u8 { "cmd" } else { "file" }
+}
+
+@inline
+priv fn char_bit(b: u8) -> u32 {
+    let lo = to_lower_ascii(b)
+    if lo >= 97u8 && lo <= 122u8 {
+        1u32 << (lo - 97u8).to_u32()
+    } else if lo >= 48u8 && lo <= 57u8 {
+        1u32 << (26u32 + ((lo - 48u8).to_u32() % 6u32))
+    } else {
+        0u32
+    }
+}
+
+pub fn compute_mask(bytes: [u8]) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0
+    let n = bytes.len
+    while i < n {
+        let b = bytes[i]
+        if b >= 128u8 {
+            return 0u32
+        }
+        mask = mask | char_bit(b)
+        i += 1
+    }
+    mask
+}
+
+pub fn compute_entry_mask_bytes(name: [u8]) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0
+    let n = name.len
+    while i < n {
+        let b = name[i]
+        if b >= 128u8 {
+            return 0xFFFFFFFFu32
+        }
+        mask = mask | char_bit(b)
+        i += 1
+    }
+    mask
+}
+
+priv fn compute_folded_mask_bytes(name: [u8]) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0
+    let n = name.len
+    while i < n {
+        let b = name[i]
+        if b < 128u8 {
+            mask = mask | char_bit(b)
+        }
+        i += 1
+    }
+    mask
+}
+
+priv fn is_ascii_bytes(xs: [u8]) -> bool {
+    let i: u64 = 0
+    let n = xs.len
+    while i < n {
+        if xs[i] >= 128u8 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_combining_mark(cp: u32) -> bool {
+    (cp >= 0x0300u32 && cp <= 0x036Fu32)
+        || (cp >= 0x1AB0u32 && cp <= 0x1AFFu32)
+        || (cp >= 0x1DC0u32 && cp <= 0x1DFFu32)
+        || (cp >= 0xFE20u32 && cp <= 0xFE2Fu32)
+}
+
+priv fn fold_latin_cp(cp: u32) -> u8 {
+    if cp >= 0x00C0u32 && cp <= 0x00FFu32 {
+        if cp <= 0x00C5u32 { return 65u8 }
+        if cp == 0x00C7u32 { return 67u8 }
+        if cp >= 0x00C8u32 && cp <= 0x00CBu32 { return 69u8 }
+        if cp >= 0x00CCu32 && cp <= 0x00CFu32 { return 73u8 }
+        if cp == 0x00D0u32 { return 68u8 }
+        if cp == 0x00D1u32 { return 78u8 }
+        if (cp >= 0x00D2u32 && cp <= 0x00D6u32) || cp == 0x00D8u32 { return 79u8 }
+        if cp >= 0x00D9u32 && cp <= 0x00DCu32 { return 85u8 }
+        if cp == 0x00DDu32 { return 89u8 }
+        if cp >= 0x00E0u32 && cp <= 0x00E5u32 { return 97u8 }
+        if cp == 0x00E7u32 { return 99u8 }
+        if cp >= 0x00E8u32 && cp <= 0x00EBu32 { return 101u8 }
+        if cp >= 0x00ECu32 && cp <= 0x00EFu32 { return 105u8 }
+        if cp == 0x00F0u32 { return 100u8 }
+        if cp == 0x00F1u32 { return 110u8 }
+        if (cp >= 0x00F2u32 && cp <= 0x00F6u32) || cp == 0x00F8u32 { return 111u8 }
+        if cp >= 0x00F9u32 && cp <= 0x00FCu32 { return 117u8 }
+        if cp == 0x00FDu32 || cp == 0x00FFu32 { return 121u8 }
+        return 0u8
+    }
+    if cp >= 0x0100u32 && cp <= 0x017Fu32 {
+        let even = (cp & 1u32) == 0u32
+        if cp <= 0x0105u32 { return if even { 65u8 } else { 97u8 } }
+        if cp <= 0x010Du32 { return if even { 67u8 } else { 99u8 } }
+        if cp <= 0x0111u32 { return if even { 68u8 } else { 100u8 } }
+        if cp <= 0x011Bu32 { return if even { 69u8 } else { 101u8 } }
+        if cp <= 0x0123u32 { return if even { 71u8 } else { 103u8 } }
+        if cp <= 0x0127u32 { return if even { 72u8 } else { 104u8 } }
+        if cp <= 0x0130u32 { return if even { 73u8 } else { 105u8 } }
+        if cp == 0x0131u32 { return 105u8 }
+        if cp <= 0x0135u32 { return if even { 74u8 } else { 106u8 } }
+        if cp <= 0x0137u32 { return if even { 75u8 } else { 107u8 } }
+        if cp == 0x0138u32 { return 107u8 }
+        if cp <= 0x0142u32 { return if !even { 76u8 } else { 108u8 } }
+        if cp <= 0x0148u32 { return if !even { 78u8 } else { 110u8 } }
+        if cp == 0x0149u32 { return 110u8 }
+        if cp <= 0x014Bu32 { return if even { 78u8 } else { 110u8 } }
+        if cp <= 0x0151u32 { return if even { 79u8 } else { 111u8 } }
+        if cp >= 0x0154u32 && cp <= 0x0159u32 { return if even { 82u8 } else { 114u8 } }
+        if cp >= 0x015Au32 && cp <= 0x0161u32 { return if even { 83u8 } else { 115u8 } }
+        if cp >= 0x0162u32 && cp <= 0x0167u32 { return if even { 84u8 } else { 116u8 } }
+        if cp >= 0x0168u32 && cp <= 0x0173u32 { return if even { 85u8 } else { 117u8 } }
+        if cp >= 0x0174u32 && cp <= 0x0175u32 { return if even { 87u8 } else { 119u8 } }
+        if cp >= 0x0176u32 && cp <= 0x0177u32 { return if even { 89u8 } else { 121u8 } }
+        if cp == 0x0178u32 { return 89u8 }
+        if cp >= 0x0179u32 && cp <= 0x017Eu32 { return if !even { 90u8 } else { 122u8 } }
+        if cp == 0x017Fu32 { return 115u8 }
+        return 0u8
+    }
+    if cp == 0x212Au32 { return 75u8 }
+    0u8
+}
+
+priv fn push_folded_utf8_step(src: [u8], pos: u64, lower_ascii: bool, mut out: std.bytes.Bytes) -> u64 {
+    let b0 = src[pos]
+    if b0 < 128u8 {
+        out.push_byte(if lower_ascii { to_lower_ascii(b0) } else { b0 })
+        return 1u64
+    }
+    let n = src.len
+    let cp: u32 = 0u32
+    let step: u64 = 1u64
+    if (b0 & 0xE0u8) == 0xC0u8 && pos + 1u64 < n {
+        cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (src[pos + 1u64] & 0x3Fu8).to_u32()
+        step = 2u64
+    } else if (b0 & 0xF0u8) == 0xE0u8 && pos + 2u64 < n {
+        cp = ((b0 & 0x0Fu8).to_u32() << 12u32)
+            | ((src[pos + 1u64] & 0x3Fu8).to_u32() << 6u32)
+            | (src[pos + 2u64] & 0x3Fu8).to_u32()
+        step = 3u64
+    } else if (b0 & 0xF8u8) == 0xF0u8 && pos + 3u64 < n {
+        cp = ((b0 & 0x07u8).to_u32() << 18u32)
+            | ((src[pos + 1u64] & 0x3Fu8).to_u32() << 12u32)
+            | ((src[pos + 2u64] & 0x3Fu8).to_u32() << 6u32)
+            | (src[pos + 3u64] & 0x3Fu8).to_u32()
+        step = 4u64
+    } else {
+        out.push_byte(b0)
+        return 1u64
+    }
+    if is_combining_mark(cp) {
+        return step
+    }
+    if cp == 0x00DFu32 || cp == 0x1E9Eu32 {
+        let ch: u8 = if cp == 0x1E9Eu32 && !lower_ascii { 83u8 } else { 115u8 }
+        out.push_byte(ch)
+        out.push_byte(ch)
+        return step
+    }
+    if cp == 0x00C6u32 || cp == 0x00E6u32 {
+        out.push_byte(if cp == 0x00C6u32 && !lower_ascii { 65u8 } else { 97u8 })
+        out.push_byte(if cp == 0x00C6u32 && !lower_ascii { 69u8 } else { 101u8 })
+        return step
+    }
+    if cp == 0x0152u32 || cp == 0x0153u32 {
+        out.push_byte(if cp == 0x0152u32 && !lower_ascii { 79u8 } else { 111u8 })
+        out.push_byte(if cp == 0x0152u32 && !lower_ascii { 69u8 } else { 101u8 })
+        return step
+    }
+    let mapped = fold_latin_cp(cp)
+    if mapped != 0u8 {
+        out.push_byte(if lower_ascii { to_lower_ascii(mapped) } else { mapped })
+        return step
+    }
+    let k: u64 = 0u64
+    while k < step {
+        out.push_byte(src[pos + k])
+        k += 1u64
+    }
+    step
+}
+
+priv fn fold_utf8_into(src: [u8], lower_ascii: bool, mut out: std.bytes.Bytes) {
+    let i: u64 = 0u64
+    let n = src.len
+    while i < n {
+        if src[i] < 128u8 {
+            out.push_byte(if lower_ascii { to_lower_ascii(src[i]) } else { src[i] })
+            i += 1u64
+        } else {
+            i += push_folded_utf8_step(src, i, lower_ascii, mut out)
+        }
+    }
+}
+
+@inline
+priv fn noise_file_penalty(name: [u8]) -> i64 {
+    let n = name.len
+    if n < 2u64 {
+        return 0
+    }
+    let last = name[n - 1u64]
+    if last == 126u8 {
+        return -40
+    }
+    let lo = to_lower_ascii(last)
+    if lo != 111u8 && lo != 106u8 && lo != 112u8 && lo != 107u8 && lo != 99u8 && lo != 101u8 {
+        return 0
+    }
+    if lo == 111u8 && name[n - 2u64] == 46u8 {
+        return -40
+    }
+    if n >= 4u64 && name[n - 4u64] == 46u8 {
+        let a = to_lower_ascii(name[n - 3u64])
+        let b = to_lower_ascii(name[n - 2u64])
+        if (a == 115u8 && b == 119u8 && (lo == 112u8 || lo == 111u8))
+            || (a == 111u8 && b == 98u8 && lo == 106u8)
+            || (a == 116u8 && b == 109u8 && lo == 112u8)
+            || (a == 98u8 && b == 97u8 && lo == 107u8)
+            || (a == 112u8 && b == 121u8 && lo == 99u8)
+        {
+            return -40
+        }
+    }
+    if n == 9u64 && lo == 101u8 && bytes_eq(name, ".DS_Store") {
+        return -60
+    }
+    0
+}
+
+pub fn extract_initials_into(name: [u8], mut out: Vec<u8>) {
+    let n = name.len
+    let k: u64 = 0
+    while k < n {
+        if name[k] >= 128u8 {
+            return
+        }
+        k += 1
+    }
+    let i: u64 = 0
+    while i < n {
+        while i < n && !is_alnum_ascii(name[i]) {
+            i += 1
+        }
+        let ws = i
+        let all_upper = true
+        while i < n && is_alnum_ascii(name[i]) {
+            if !is_upper_ascii(name[i]) {
+                all_upper = false
+            }
+            i += 1
+        }
+        let wlen = i - ws
+        if wlen == 0u64 {
+            continue
+        }
+        if all_upper && wlen >= 2u64 && wlen <= 3u64 {
+            let j = ws
+            while j < i {
+                out.push(to_lower_ascii(name[j]))
+                j += 1
+            }
+        } else {
+            out.push(to_lower_ascii(name[ws]))
+            let prev_lower = is_lower_ascii(name[ws])
+            let j = ws + 1u64
+            while j < i {
+                let b = name[j]
+                if is_upper_ascii(b) && prev_lower {
+                    out.push(to_lower_ascii(b))
+                }
+                prev_lower = is_lower_ascii(b)
+                j += 1
+            }
+        }
+    }
+}
+
+priv fn pack_initials_u64(xs: [u8]) -> u64 {
+    let acc: u64 = 0u64
+    let lim = if xs.len < 8u64 { xs.len } else { 8u64 }
+    let i: u64 = 0
+    while i < lim {
+        acc = acc | (xs[i].to_u64() << (i * 8u64))
+        i += 1
+    }
+    acc
+}
+
+@inline
+priv fn pack_query_u64(qb: [u8]) -> u64 {
+    let acc: u64 = 0u64
+    let lim = if qb.len < 8u64 { qb.len } else { 8u64 }
+    let i: u64 = 0
+    while i < lim {
+        acc = acc | (qb[i].to_u64() << (i * 8u64))
+        i += 1
+    }
+    acc
+}
+
+@inline
+priv fn initials_prefix_match_fast(
+    qb: [u8],
+    q_packed: u64,
+    q_pack_mask: u64,
+    e: Entry,
+    initials_buf: [u8],
+) -> bool {
+    let qn = qb.len
+    let ilen = e.initials_len.to_u64()
+    if qn < 2u64 || qn > ilen {
+        return false
+    }
+    if qn <= 8u64 {
+        return (e.initials_packed & q_pack_mask) == q_packed
+    }
+    let st = e.initials_start.to_u64()
+    let i: u64 = 0
+    while i < qn {
+        if qb[i] != initials_buf[st + i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@inline
+priv fn starts_with_ci_bytes(hay: [u8], prefix: [u8]) -> bool {
+    let pn = prefix.len
+    if pn == 0u64 || pn > hay.len {
+        return false
+    }
+    let i: u64 = 0
+    while i < pn {
+        if to_lower_ascii(hay[i]) != prefix[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@inline
+priv fn contains_ci_bytes(hay: [u8], needle: [u8]) -> bool {
+    let nl = needle.len
+    let hl = hay.len
+    if nl == 0u64 || nl > hl {
+        return false
+    }
+    let n0 = needle[0]
+    let lim = hl - nl + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        if to_lower_ascii(hay[i]) == n0 {
+            let j: u64 = 1u64
+            while j < nl && to_lower_ascii(hay[i + j]) == needle[j] {
+                j += 1u64
+            }
+            if j == nl {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn parse_hex_nibble(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_u32())
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some((b - 87u8).to_u32())
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some((b - 55u8).to_u32())
+    } else {
+        .None
+    }
+}

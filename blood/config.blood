@@ -1,0 +1,494 @@
+namespace bloodcast
+
+
+pub struct CustomCmd {
+    name: str,
+    action: str,
+}
+
+pub struct Config {
+    hotkey: str,
+    theme: str,
+    has_accent: bool,
+    accent_rgb: u32,
+    has_bg: bool,
+    bg_rgb: u32,
+    placeholder: str,
+    panel_width: u32,
+    resume_secs: u32,
+    default_folders: bool,
+    extra_folders: Vec<str>,
+    extra_skips: Vec<str>,
+    commands: Vec<CustomCmd>,
+}
+
+pub fn default_config() -> Config {
+    Config {
+        hotkey: "",
+        theme: "blood",
+        has_accent: false,
+        accent_rgb: 0u32,
+        has_bg: false,
+        bg_rgb: 0u32,
+        placeholder: "BloodCast",
+        panel_width: 640u32,
+        resume_secs: 10u32,
+        default_folders: true,
+        extra_folders: Vec.new<str>(),
+        extra_skips: Vec.new<str>(),
+        commands: Vec.new<CustomCmd>(),
+    }
+}
+
+pub fn default_config_dir(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".config/bloodcast")
+}
+
+pub fn default_config_path(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".config/bloodcast/config.tsv")
+}
+
+pub fn default_config_template() -> str {
+    "# BloodCast configuration (~/.config/bloodcast/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in BloodCast.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tBloodCast\n# width\t640\n\n# Seconds to resume last query when reopened after blur or hotkey toggle (0 disables, max 3600)\n# resume_secs\t10\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
+}
+
+pub fn ensure_config_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() {
+        return false
+    }
+    let _ = try {
+        ensure_parent_dir(path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)
+    match opened {
+        .Ok(fd) => {
+            let tpl = default_config_template()
+            let wr = try {
+                std.sys.Fs.write_all(fd, tpl)?
+                std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+            }
+            let cr = try std.sys.Fs.close(move fd)
+            if wr is .Err(_) || cr is .Err(_) {
+                let _ = try std.sys.Fs.remove(path)
+                return false
+            }
+            true
+        }
+        .Err(e) => e.kind is std.sys.IoKind.Exists,
+    }
+}
+
+priv fn trim_ascii_slice(b: [u8]) -> [u8] {
+    let s: u64 = 0u64
+    let e = b.len
+    while s < e && (b[s] == 32u8 || b[s] == 9u8 || b[s] == 13u8) {
+        s += 1u64
+    }
+    while e > s && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8 || b[e - 1u64] == 13u8) {
+        e -= 1u64
+    }
+    b[s..e]
+}
+
+priv fn lower_ascii_str(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0u64
+    while i < b.len {
+        out.push_byte(to_lower_ascii(b[i]))
+        i += 1u64
+    }
+    (try out.into_str()).ok() ?? ""
+}
+
+pub fn parse_hex_color(raw: str) -> Option<u32> {
+    let b = trim_ascii_slice(raw)
+    let s = if b.len > 0u64 && b[0] == 35u8 { b[1u64..b.len] } else { b }
+    if s.len == 6u64 {
+        let h0 = parse_hex_nibble(s[0])?
+        let h1 = parse_hex_nibble(s[1])?
+        let h2 = parse_hex_nibble(s[2])?
+        let h3 = parse_hex_nibble(s[3])?
+        let h4 = parse_hex_nibble(s[4])?
+        let h5 = parse_hex_nibble(s[5])?
+        return .Some((h0 << 20u32) | (h1 << 16u32) | (h2 << 12u32) | (h3 << 8u32) | (h4 << 4u32) | h5)
+    }
+    if s.len == 3u64 {
+        let r = parse_hex_nibble(s[0])?
+        let g = parse_hex_nibble(s[1])?
+        let bl = parse_hex_nibble(s[2])?
+        let rr = (r << 4u32) | r
+        let gg = (g << 4u32) | g
+        let bb = (bl << 4u32) | bl
+        return .Some((rr << 16u32) | (gg << 8u32) | bb)
+    }
+    .None
+}
+
+priv fn utf8_slice_to_str(b: [u8]) -> Option<str> {
+    let buf = std.bytes.Bytes.with_capacity(b.len)
+    buf.push_bytes(b)
+    (try buf.into_str()).ok()
+}
+
+priv fn normalize_hotkey_key(k: str) -> Option<str> {
+    if k == "space" || k == "tab" || k == "return" || k == "escape" {
+        return .Some(k.clone())
+    }
+    if k == "enter" {
+        return .Some("return")
+    }
+    if k == "esc" {
+        return .Some("escape")
+    }
+    if k == "f1" || k == "f2" || k == "f3" || k == "f4" || k == "f5" || k == "f6" ||
+       k == "f7" || k == "f8" || k == "f9" || k == "f10" || k == "f11" || k == "f12" {
+        return .Some(k.clone())
+    }
+    let kb: [u8] = k
+    if kb.len == 1u64 {
+        let c = kb[0]
+        if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) ||
+           c == 47u8 || c == 46u8 || c == 44u8 || c == 59u8 || c == 39u8 ||
+           c == 91u8 || c == 93u8 || c == 92u8 || c == 45u8 || c == 61u8 || c == 96u8 {
+            return .Some(k.clone())
+        }
+    }
+    .None
+}
+
+pub fn normalize_hotkey_spec(raw: str) -> Option<str> {
+    let trimmed = trim_ascii_slice(raw)
+    if trimmed.len == 0u64 {
+        return .None
+    }
+    let low = lower_ascii_str(trimmed)
+    if low == "none" || low == "off" {
+        return .Some("none")
+    }
+    let parts = low.split("+")
+    let has_ctrl = false
+    let has_opt = false
+    let has_shift = false
+    let has_cmd = false
+    let key = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let tok_b = trim_ascii_slice(parts[i])
+        if tok_b.len == 0u64 {
+            return .None
+        }
+        let tok = utf8_slice_to_str(tok_b) ?? ""
+        if tok == "cmd" || tok == "command" || tok == "meta" || tok == "super" {
+            has_cmd = true
+        } else if tok == "opt" || tok == "option" || tok == "alt" {
+            has_opt = true
+        } else if tok == "ctrl" || tok == "control" {
+            has_ctrl = true
+        } else if tok == "shift" {
+            has_shift = true
+        } else {
+            if !key.is_empty() {
+                return .None
+            }
+            if normalize_hotkey_key(tok) is .Some(nk) {
+                key = nk
+            } else {
+                return .None
+            }
+        }
+        i += 1u64
+    }
+    if key.is_empty() || (!has_ctrl && !has_opt && !has_shift && !has_cmd) {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    if has_ctrl { out.push_str("ctrl+") }
+    if has_opt { out.push_str("opt+") }
+    if has_shift { out.push_str("shift+") }
+    if has_cmd { out.push_str("cmd+") }
+    out.push_str(key)
+    .Some((try out.into_str()).ok() ?? "")
+}
+
+pub fn theme_id_of(theme: str) -> u32 {
+    if theme == "slate" { 1u32 }
+    else if theme == "midnight" { 2u32 }
+    else if theme == "amber" { 3u32 }
+    else if theme == "emerald" { 4u32 }
+    else if theme == "light" { 5u32 }
+    else { 0u32 }
+}
+
+priv fn is_valid_theme(t: str) -> bool {
+    t == "blood" || t == "slate" || t == "midnight" || t == "amber" || t == "emerald" || t == "light"
+}
+
+priv fn has_disallowed_config_ctrl(b: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < b.len {
+        let c = b[i]
+        if (c < 32u8 && c != 9u8) || c == 127u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn normalize_folder_entry(raw: str) -> Option<str> {
+    let b = trim_ascii_slice(raw)
+    if b.len == 0u64 || b.len > 1024u64 || has_control_bytes(b) {
+        return .None
+    }
+    let valid_start = b[0] == 47u8 || (b[0] == 126u8 && (b.len == 1u64 || b[1] == 47u8))
+    if !valid_start {
+        return .None
+    }
+    let end = b.len
+    while end > 1u64 && b[end - 1u64] == 47u8 {
+        if end == 2u64 && b[0] == 126u8 {
+            break
+        }
+        end -= 1u64
+    }
+    let clean = b[0u64..end]
+    if clean.len == 2u64 && clean[0] == 126u8 && clean[1] == 47u8 {
+        return .Some("~")
+    }
+    utf8_slice_to_str(clean)
+}
+
+priv fn vec_contains_str(xs: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn upsert_custom_cmd(mut cmds: Vec<CustomCmd>, name: str, action: str) {
+    let i: u64 = 0u64
+    while i < cmds.len() {
+        if cmds[i].name == name {
+            cmds[i] = CustomCmd { name: name.clone(), action: action.clone() }
+            return
+        }
+        i += 1u64
+    }
+    if cmds.len() < 256u64 {
+        cmds.push(CustomCmd { name: name.clone(), action: action.clone() })
+    }
+}
+
+priv fn looks_like_open_target(s: str) -> bool {
+    s.starts_with("https://") || s.starts_with("http://") || s.starts_with("mailto:") ||
+    s.starts_with("file://") || s.starts_with("~/") || s.starts_with("/")
+}
+
+pub fn parse_config(raw: str) -> Config {
+    let cfg = default_config()
+    let lines = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line_b = trim_ascii_slice(lines[i])
+        if line_b.len == 0u64 || line_b[0] == 35u8 || has_disallowed_config_ctrl(line_b) {
+            i += 1u64
+            continue
+        }
+        let k_end: u64 = 0u64
+        while k_end < line_b.len && line_b[k_end] != 9u8 && line_b[k_end] != 32u8 {
+            k_end += 1u64
+        }
+        let key = lower_ascii_str(line_b[0u64..k_end])
+        let v_start = k_end
+        while v_start < line_b.len && (line_b[v_start] == 9u8 || line_b[v_start] == 32u8) {
+            v_start += 1u64
+        }
+        let val_b = trim_ascii_slice(line_b[v_start..line_b.len])
+        if val_b.len == 0u64 {
+            i += 1u64
+            continue
+        }
+        if key == "hotkey" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if normalize_hotkey_spec(vs) is .Some(hk) {
+                cfg.hotkey = hk
+            }
+        } else if key == "theme" {
+            let t = lower_ascii_str(val_b)
+            if is_valid_theme(t) {
+                cfg.theme = t
+            }
+        } else if key == "accent" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if parse_hex_color(vs) is .Some(rgb) {
+                cfg.has_accent = true
+                cfg.accent_rgb = rgb
+            }
+        } else if key == "bg" || key == "background" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if parse_hex_color(vs) is .Some(rgb) {
+                cfg.has_bg = true
+                cfg.bg_rgb = rgb
+            }
+        } else if key == "placeholder" {
+            if val_b.len <= 64u64 && !has_control_bytes(val_b) {
+                if utf8_slice_to_str(val_b) is .Some(ps) {
+                    cfg.placeholder = ps
+                }
+            }
+        } else if key == "width" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if (try std.num.parse_u64(vs)).ok() is .Some(w) {
+                let clamped = if w < 480u64 { 480u64 } else if w > 960u64 { 960u64 } else { w }
+                cfg.panel_width = clamped.to_u32()
+            }
+        } else if key == "resume_secs" {
+            let vs = utf8_slice_to_str(val_b) ?? ""
+            if (try std.num.parse_u64(vs)).ok() is .Some(secs) {
+                let clamped = if secs > 3600u64 { 3600u64 } else { secs }
+                cfg.resume_secs = clamped.to_u32()
+            }
+        } else if key == "default_folders" {
+            let v = lower_ascii_str(val_b)
+            if v == "on" || v == "true" || v == "1" || v == "yes" {
+                cfg.default_folders = true
+            } else if v == "off" || v == "false" || v == "0" || v == "no" {
+                cfg.default_folders = false
+            }
+        } else if key == "folder" {
+            if cfg.extra_folders.len() < 32u64 {
+                let vs = utf8_slice_to_str(val_b) ?? ""
+                if normalize_folder_entry(vs) is .Some(fp) {
+                    if !fp.is_empty() && !vec_contains_str(cfg.extra_folders, fp) {
+                        cfg.extra_folders.push(fp)
+                    }
+                }
+            }
+        } else if key == "skip" {
+            if cfg.extra_skips.len() < 64u64 && val_b.len <= 128u64 && !has_control_bytes(val_b) {
+                let has_slash = false
+                let si: u64 = 0u64
+                while si < val_b.len {
+                    if val_b[si] == 47u8 {
+                        has_slash = true
+                        break
+                    }
+                    si += 1u64
+                }
+                if !has_slash {
+                    let sk = utf8_slice_to_str(val_b) ?? ""
+                    if !sk.is_empty() && sk != "." && sk != ".." && !vec_contains_str(cfg.extra_skips, sk) {
+                        cfg.extra_skips.push(sk)
+                    }
+                }
+            }
+        } else if key == "cmd" {
+            let t1: u64 = 0u64
+            while t1 < line_b.len && line_b[t1] != 9u8 {
+                t1 += 1u64
+            }
+            if t1 < line_b.len {
+                let t2 = t1 + 1u64
+                while t2 < line_b.len && line_b[t2] != 9u8 {
+                    t2 += 1u64
+                }
+                if t2 < line_b.len {
+                    let name_b = trim_ascii_slice(line_b[t1 + 1u64..t2])
+                    let t3 = t2 + 1u64
+                    while t3 < line_b.len && line_b[t3] != 9u8 {
+                        t3 += 1u64
+                    }
+                    if name_b.len > 0u64 && name_b.len <= 128u64 && !has_control_bytes(name_b) {
+                        let name_s = utf8_slice_to_str(name_b) ?? ""
+                        if t3 < line_b.len {
+                            let kind_b = trim_ascii_slice(line_b[t2 + 1u64..t3])
+                            let pay_b = trim_ascii_slice(line_b[t3 + 1u64..line_b.len])
+                            if pay_b.len > 0u64 && pay_b.len <= 2048u64 && !has_control_bytes(pay_b) && !name_s.is_empty() {
+                                let kind_s = lower_ascii_str(kind_b)
+                                let pay_s = utf8_slice_to_str(pay_b) ?? ""
+                                if !pay_s.is_empty() {
+                                    if kind_s == "open" || kind_s == "url" {
+                                        upsert_custom_cmd(mut cfg.commands, name_s, "open:${pay_s}")
+                                    } else if kind_s == "shell" || kind_s == "sh" || kind_s == "exec" {
+                                        upsert_custom_cmd(mut cfg.commands, name_s, "shell:${pay_s}")
+                                    }
+                                }
+                            }
+                        } else {
+                            let pay_b = trim_ascii_slice(line_b[t2 + 1u64..line_b.len])
+                            if pay_b.len > 0u64 && pay_b.len <= 2048u64 && !has_control_bytes(pay_b) && !name_s.is_empty() {
+                                let pay_s = utf8_slice_to_str(pay_b) ?? ""
+                                if looks_like_open_target(pay_s) {
+                                    upsert_custom_cmd(mut cfg.commands, name_s, "open:${pay_s}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    cfg
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } {
+    if path.is_empty() {
+        return default_config()
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return default_config(),
+        std.Malformed { .. } => return default_config(),
+    }
+    parse_config(raw)
+}
+
+pub fn walk_config_signature(cfg: Config) -> u64 {
+    if cfg.default_folders && cfg.extra_folders.is_empty() && cfg.extra_skips.is_empty() {
+        return 0u64
+    }
+    let h = fnv1a_step(14695981039346656037u64, if cfg.default_folders { "1" } else { "0" })
+    let fi: u64 = 0u64
+    while fi < cfg.extra_folders.len() {
+        h = fnv1a_step(h, "\nF:")
+        h = fnv1a_step(h, cfg.extra_folders[fi])
+        fi += 1u64
+    }
+    let si: u64 = 0u64
+    while si < cfg.extra_skips.len() {
+        h = fnv1a_step(h, "\nS:")
+        h = fnv1a_step(h, cfg.extra_skips[si])
+        si += 1u64
+    }
+    if h == 0u64 { 1u64 } else { h }
+}
+
+priv fn join_lines(xs: Vec<str>) -> str {
+    if xs.is_empty() {
+        return ""
+    }
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 24u64)
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 {
+            b.push_byte(10u8)
+        }
+        b.push_str(xs[i])
+        i += 1u64
+    }
+    (try b.into_str()).ok() ?? ""
+}

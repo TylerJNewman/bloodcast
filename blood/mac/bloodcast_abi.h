@@ -88,6 +88,16 @@ void bc_ui_record_frecency_async(
     size_t id_len,
     uint64_t now_ts
 );
+void bc_ui_record_query_history_async(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *query_ptr,
+    size_t query_len,
+    const uint8_t *id_ptr,
+    size_t id_len,
+    uint64_t now_ts
+);
+void bc_ui_set_resume_secs(uint32_t secs);
 uint32_t bc_ui_frecency_pending(void);
 void bc_ui_apps_check_start(
     const uint8_t *home_ptr,

@@ -24,7 +24,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     -I"$ROOT_DIR/blood" \
     -framework AppKit -framework ApplicationServices -framework Carbon -framework Foundation -framework QuartzCore \
     -install_name "@executable_path/libbloodcast_ui.dylib" \
-    "$ROOT_DIR/blood/mac/bloodcast_mac.m" \
+    "$ROOT_DIR/blood/mac/bc_panel.m" \
+    "$ROOT_DIR/blood/mac/bc_actions.m" \
+    "$ROOT_DIR/blood/mac/bc_walker.m" \
+    "$ROOT_DIR/blood/mac/bc_frecency.m" \
     -o "$ROOT_DIR/blood/libbloodcast_ui.dylib"
   strip "$ROOT_DIR/blood/bloodcast"
   strip -x "$ROOT_DIR/blood/libbloodcast_ui.dylib"

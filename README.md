@@ -4,9 +4,9 @@ BloodCast is a fast macOS launcher and Spotlight-free file search written in [Bl
 
 ## What it does
 
-- Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, diacritic and macOS NFD folding (while preserving raw NFD bytes), zero-cost Damerau-1 typo fallback, noise-file downranking, and local frecency (`~/.local/state/bloodcast/frecency.tsv`).
-- Dismisses immediately on `Return` with async app launching, window commands, and background frecency writes so activation never stalls the UI.
-- Searches user files when you type `>` (or choose `Search Files`) using a background walker that caches to `~/.local/state/bloodcast/files.bin` (`0600`) and refreshes `Desktop` and `Downloads` asynchronously on open. Supports slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and acronyms (`> lphl`).
+- Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, diacritic and macOS NFD folding (while preserving raw NFD bytes), zero-cost Damerau-1 typo fallback, noise-file downranking, local frecency (`~/.local/state/bloodcast/frecency.tsv`), and query-conditioned selection memory (`~/.local/state/bloodcast/query_history.tsv`).
+- Dismisses immediately on `Return` with async app launching, window commands, and background frecency and query-history writes so activation never stalls the UI. Reopening within 10 seconds after blur or hotkey toggle resumes the last query selected for instant overwrite (`resume_secs` in config, `0` to disable).
+- Searches user files when you type `>` (or choose `Search Files`) using a background walker that caches to `~/.local/state/bloodcast/files.bin` (`0600`) and refreshes `Desktop` and `Downloads` asynchronously on open. Supports diacritics, macOS NFD paths, Damerau-1 typo fallback, noise-file downranking, slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and acronyms (`> lphl`).
 - Browses any directory live when you type `~/` or `/`.
 - Includes built-in window tiling commands, `Cmd+Y` Quick Look previews, Finder reveal, and live-reloaded user config (`~/.config/bloodcast/config.tsv`) for themes, hotkeys, extra folders, and custom commands, with zero network requests.
 
@@ -38,10 +38,10 @@ brew install --cask TylerJNewman/bloodcast/bloodcast
 
 ### Prebuilt release zip
 
-Download `BloodCast-v0.4.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
+Download `BloodCast-v0.5.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/bloodcast/releases). The archive is ad-hoc signed and not notarized:
 
 ```bash
-unzip BloodCast-v0.4.0-macos-arm64.zip -d ~/Applications/
+unzip BloodCast-v0.5.0-macos-arm64.zip -d ~/Applications/
 xattr -dr com.apple.quarantine ~/Applications/BloodCast.app
 open ~/Applications/BloodCast.app
 ```
@@ -75,9 +75,10 @@ theme	slate
 # accent	#60a5fa
 # bg	#121a2c
 
-# Search box placeholder and panel width in pixels (480 to 960)
+# Search box placeholder, panel width in pixels (480 to 960), and query resume window in seconds (0 disables)
 placeholder	Launch
 width	680
+resume_secs	10
 
 # Extra folders to index for `>` file search, and extra directory names to skip
 folder	~/Work

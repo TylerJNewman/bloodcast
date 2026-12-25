@@ -360,10 +360,10 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         cbuf.push_byte(0u8)
         cbuf.push_bytes(blob.view_of())
         std.sys.Fs.write(cache_p, std.bytes.Bytes.into_vec(move cbuf))?
-        let fi_cached = load_file_index_cache(cache_p)
+        let fi_cached = load_file_index_cache_for(cache_p, 0u64)
         assert fi_cached.name_start.len() == 6u64
         std.sys.Fs.write("/home/u/.local/state/bloodcast/bad.bin", std.bytes.of_str("BADHEADER1234"))?
-        assert load_file_index_cache("/home/u/.local/state/bloodcast/bad.bin").name_start.len() == 0u64
+        assert load_file_index_cache_for("/home/u/.local/state/bloodcast/bad.bin", 0u64).name_start.len() == 0u64
         assert parse_file_index_blob(blob.view_of()[0u64..blob.len() - 3u64]).name_start.len() == 0u64
 
         let rblob = std.bytes.Bytes.with_capacity(256u64)
@@ -606,5 +606,139 @@ test "diacritic folding, macOS NFD byte preservation, noise penalty, and Damerau
 
         query_index(idx, "spotlightx", 8u64, 4u8, mut m, mut scratch, mut top)
         assert top.is_empty()
+    }
+}
+
+test "FileIndex supports diacritics, macOS NFD byte preservation, noise penalty, and Damerau-1 typos" {
+    provide { std.sys.MemFs } {
+        let blob = std.bytes.Bytes.new()
+        push_u32_le_test(mut blob, 8u32)
+        push_file_rec_test(mut blob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/Users/u")
+        push_file_rec_test(mut blob, 0u32, 1u8, 1u8, 100u64, "Mu\u{0308}nchen")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 200u64, "Re\u{0301}sume\u{0301}.pdf")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "Café-Notes.md")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "invoice-2026.pdf")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "main.o")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "main.c~")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "main.c")
+        let fi = parse_file_index_blob(blob.view_of())
+        let empty = empty_file_index()
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1798145000u64)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+
+        query_file_index(fi, empty, boosts, "> resume", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].name == "Re\u{0301}sume\u{0301}.pdf"
+        assert rows[0].target == "/Users/u/Mu\u{0308}nchen/Re\u{0301}sume\u{0301}.pdf"
+
+        query_file_index(fi, empty, boosts, "> résumé", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].name == "Re\u{0301}sume\u{0301}.pdf"
+
+        query_file_index(fi, empty, boosts, "> munchen/resume", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].target == "/Users/u/Mu\u{0308}nchen/Re\u{0301}sume\u{0301}.pdf"
+
+        query_file_index(fi, empty, boosts, "> cafe", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].name == "Café-Notes.md"
+
+        query_file_index(fi, empty, boosts, "> invocie", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].name == "invoice-2026.pdf"
+
+        query_file_index(fi, empty, boosts, "> invoicexxx", 8u64, mut m, mut rows)
+        assert rows.is_empty()
+
+        query_file_index(fi, empty, boosts, "> main", 8u64, mut m, mut rows)
+        assert rows.len() >= 1u64
+        assert rows[0].name == "main.c"
+    }
+}
+
+test "query history normalization, exact vs prefix boosting, 500-row cap, and resume_secs config" {
+    provide { std.sys.MemFs } {
+        assert default_query_history_path("/home/u") == "/home/u/.local/state/bloodcast/query_history.tsv"
+        assert default_query_history_path("") == ""
+        assert normalize_history_query("  Re\u{0301}sume\u{0301}  Docs ") == "resume docs"
+        assert normalize_history_query(">inv") == "> inv"
+        assert normalize_history_query(">   inv   2026 ") == "> inv 2026"
+        assert normalize_history_query("> ") == ""
+        assert normalize_history_query("/") == ""
+        assert normalize_history_query("~/") == ""
+
+        let cfg_def = default_config()
+        assert cfg_def.resume_secs == 10u32
+        let cfg_zero = parse_config("resume_secs\t0\n")
+        assert cfg_zero.resume_secs == 0u32
+        let cfg_hi = parse_config("resume_secs\t99999\n")
+        assert cfg_hi.resume_secs == 3600u32
+
+        let qh_path = "/home/u/.local/state/bloodcast/query_history.tsv"
+        std.sys.Fs.make_dir_all("/home/u/.local/state/bloodcast")?
+        std.sys.write_text(
+            qh_path,
+            "co\tapp:/Applications/Code.app\t2\t1798145000\ncontacts\tapp:/System/Applications/Contacts.app\t5\t1798145000\nbad_line_without_tabs\nco\tapp:/Applications/BadZero.app\t0\t1798145000\n",
+        )?
+        let qh = load_query_history(qh_path)
+        assert qh.len() == 2u64
+
+        let boosts_map = query_history_boosts(qh, "co", 1798145000u64)
+        let b_exact = boosts_map.lookup("app:/Applications/Code.app") ?? 0
+        let b_prefix = boosts_map.lookup("app:/System/Applications/Contacts.app") ?? 0
+        assert b_exact > b_prefix
+        assert b_prefix > 0
+
+        let corpus = "app\tContacts\t/System/Applications/Contacts.app\napp\tVisual Studio Code\t/Applications/Code.app\napp\tConsole\t/System/Applications/Utilities/Console.app\n"
+        std.sys.Fs.make_dir_all("/qh")?
+        std.sys.write_text("/qh/apps.tsv", corpus)?
+        let empty_boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1798145000u64)
+        let idx = load_corpus("/qh/apps.tsv", empty_boosts)?
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top = Vec.with_capacity<Hit>(16u64)
+        query_index(idx, "co", 16u64, 4u8, mut m, mut scratch, mut top)
+        let rows = Vec.with_capacity<UiRow>(16u64)
+        let ri: u64 = 0u64
+        while ri < top.len() {
+            let h = top[ri]
+            let e = idx.entries[h.idx]
+            rows.push(UiRow {
+                kind: e.kind,
+                name: std.text.from_utf8_lossy(idx.names.view_of()[e.name_start.to_u64()..e.name_start.to_u64() + e.name_len.to_u64()]),
+                target: std.text.from_utf8_lossy(idx.targets.view_of()[e.target_start.to_u64()..e.target_start.to_u64() + e.target_len.to_u64()]),
+                id: "app:${std.text.from_utf8_lossy(idx.targets.view_of()[e.target_start.to_u64()..e.target_start.to_u64() + e.target_len.to_u64()])}",
+                score: h.score,
+                entry_idx: h.idx,
+            })
+            ri += 1u64
+        }
+        apply_query_history_to_rows(idx, true, qh, "co", 1798145000u64, 8u64, mut rows)
+        assert rows.len() == 3u64
+        assert rows[0].id == "app:/Applications/Code.app"
+
+        apply_query_history_in_memory(mut qh, "co", "app:/Applications/Code.app", 1798146000u64)
+        assert qh.len() == 2u64
+        assert qh[0].count == 3u64
+        assert qh[0].last_ts == 1798146000u64
+
+        let cap_qh = Vec.new<QueryHistEntry>()
+        let ci: u64 = 0u64
+        while ci < 510u64 {
+            apply_query_history_in_memory(mut cap_qh, "q${ci}", "app:/App${ci}.app", 1000u64 + ci)
+            ci += 1u64
+        }
+        assert cap_qh.len() == 500u64
+        let has_old = false
+        let has_new = false
+        let cj: u64 = 0u64
+        while cj < cap_qh.len() {
+            if cap_qh[cj].query == "q0" { has_old = true }
+            if cap_qh[cj].query == "q509" { has_new = true }
+            cj += 1u64
+        }
+        assert !has_old
+        assert has_new
     }
 }

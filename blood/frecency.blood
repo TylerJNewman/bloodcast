@@ -1,0 +1,585 @@
+namespace bloodcast
+
+
+pub enum FrecencyError {
+    Io { message: str },
+    Invalid { message: str },
+}
+
+@derive(Copy)
+pub struct FrecencyStat {
+    count: u64,
+    last_ts: u64,
+}
+
+pub struct BoostLookup {
+    map: Map<str, i64>,
+    hashes: Set<u64>,
+}
+
+pub struct QueryHistEntry {
+    query: str,
+    id: str,
+    count: u64,
+    last_ts: u64,
+}
+
+priv fn validate_frecency_id(id: str) fails { FrecencyError } {
+    if id.is_empty() {
+        fail FrecencyError.Invalid { message: "Frecency id cannot be empty" }
+    }
+    if has_control_byte(id) {
+        fail FrecencyError.Invalid { message: "Frecency id contains control characters" }
+    }
+}
+
+pub fn frecency_boost(count: u64, last_ts: u64, now_ts: u64) -> i64 {
+    if count == 0u64 {
+        return 0
+    }
+    let capped_count = if count > 1000000u64 { 1000000u64 } else { count }
+    let freq = (std.f64.ln((capped_count + 1u64).to_f64()) * 60.0).to_i64()
+    let elapsed = if now_ts > last_ts { now_ts - last_ts } else { 0u64 }
+    let age_days = elapsed / 86400u64
+    let rec: i64 = if age_days == 0u64 {
+        120
+    } else if age_days <= 2u64 {
+        80
+    } else if age_days <= 6u64 {
+        50
+    } else if age_days <= 29u64 {
+        20
+    } else {
+        0
+    }
+    let total = freq + rec
+    if total > 400 { 400 } else { total }
+}
+
+pub fn load_frecency_table(path: str, allow_missing: bool) -> Map<str, FrecencyStat> needs { std.sys.Fs } fails { FrecencyError } {
+    let map = Map.new<str, FrecencyStat>()
+    if path.is_empty() {
+        return map
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if allow_missing && (kind is std.sys.IoKind.NotFound) {
+                return map
+            }
+            fail FrecencyError.Io { message: "Failed to read frecency file: ${path}" }
+        }
+        std.Malformed { .. } => {
+            fail FrecencyError.Invalid { message: "Malformed UTF-8 in frecency file: ${path}" }
+        }
+    }
+    let lines = raw.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let clean = lines[i]
+        if !clean.is_empty() {
+            let parts = clean.split("\t")
+            if parts.len() != 3u64 {
+                fail FrecencyError.Invalid { message: "Malformed frecency row in ${path}" }
+            }
+            validate_frecency_id(parts[0])?
+            if map.lookup(parts[0]) is .Some(_) {
+                fail FrecencyError.Invalid { message: "Duplicate frecency id in ${path}" }
+            }
+            let cnt = try {
+                std.num.parse_u64(parts[1])?
+            } catch {
+                std.Malformed { .. } => fail FrecencyError.Invalid { message: "Invalid frecency count in ${path}" },
+                std.Overflow { .. } => fail FrecencyError.Invalid { message: "Overflow frecency count in ${path}" },
+            }
+            let ts = try {
+                std.num.parse_u64(parts[2])?
+            } catch {
+                std.Malformed { .. } => fail FrecencyError.Invalid { message: "Invalid frecency timestamp in ${path}" },
+                std.Overflow { .. } => fail FrecencyError.Invalid { message: "Overflow frecency timestamp in ${path}" },
+            }
+            if cnt == 0u64 {
+                fail FrecencyError.Invalid { message: "Zero count in frecency file ${path}" }
+            }
+            map.insert(parts[0].clone(), FrecencyStat { count: cnt, last_ts: ts })
+        }
+        i += 1
+    }
+    map
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent(path)).ok() is .Some(parent) {
+        if !parent.is_empty() && parent != "." {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    }
+}
+
+priv fn write_unique_temp(path: str, data: [u8], nonce: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let attempt: u64 = 0
+    while attempt < 64u64 {
+        let tmp_path = "${path}.tmp.${nonce}.${attempt}"
+        let opened = try std.sys.Fs.open(tmp_path, std.sys.OpenHow.CreateNew)
+        match opened {
+            .Ok(fd) => {
+                let wr = try {
+                    std.sys.Fs.write_all(fd, data)?
+                    std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+                }
+                let cr = try std.sys.Fs.close(move fd)
+                if wr is .Err(e) {
+                    let rm = try std.sys.Fs.remove(tmp_path)
+                    if rm is .Err(_) {
+                        fail e
+                    }
+                    fail e
+                }
+                if cr is .Err(e) {
+                    let rm = try std.sys.Fs.remove(tmp_path)
+                    if rm is .Err(_) {
+                        fail e
+                    }
+                    fail e
+                }
+                return tmp_path
+            }
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.Exists {
+                    attempt += 1
+                    continue
+                }
+                fail e
+            }
+        }
+    }
+    fail std.sys.io(std.sys.IoKind.Exists, "Unable to allocate unique temp file for ${path}")
+}
+
+priv fn serialize_frecency_table(table: Map<str, FrecencyStat>) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(1024)
+    let keys = table.keys_view()
+    let i: u64 = 0
+    while i < keys.len {
+        let k = keys[i]
+        if table.lookup(k) is .Some(st) {
+            buf.push_str(k)
+            buf.push_str("\t")
+            buf.push_u64(st.count)
+            buf.push_str("\t")
+            buf.push_u64(st.last_ts)
+            buf.push_str("\n")
+        }
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn record_frecency_unlocked(path: str, id: str, now_ts: u64, nonce: u64) needs { std.sys.Fs } fails { FrecencyError } {
+    let table = load_frecency_table(path, true)?
+    let prev = table.lookup(id) ?? FrecencyStat { count: 0u64, last_ts: 0u64 }
+    let next_count = if prev.count < 1000000u64 { prev.count + 1u64 } else { prev.count }
+    let next_ts = if prev.last_ts > now_ts { prev.last_ts } else { now_ts }
+    table.insert(id.clone(), FrecencyStat { count: next_count, last_ts: next_ts })
+    let bytes = serialize_frecency_table(table)
+    let tmp_path = try {
+        write_unique_temp(path, bytes.view_of(), nonce)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to write temp frecency file for ${path}" },
+    }
+    let rr = try std.sys.Fs.rename(tmp_path, path)
+    if rr is .Err(_) {
+        let rm = try std.sys.Fs.remove(tmp_path)
+        if rm is .Err(_) {
+            fail FrecencyError.Io { message: "Failed to replace frecency file and remove temp file: ${path}" }
+        }
+        fail FrecencyError.Io { message: "Failed to replace frecency file: ${path}" }
+    }
+}
+
+pub fn record_frecency(path: str, id: str, now_ts: u64) needs { std.sys.Fs, std.sys.Clock } fails { FrecencyError } {
+    validate_frecency_id(id)?
+    let _ = try {
+        ensure_parent_dir(path)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to create frecency directory for ${path}" },
+    }
+    let lock_path = "${path}.lock"
+    let lock_fd = try {
+        std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreateNoFollow)?
+    } catch {
+        std.sys.IoError { .. } => fail FrecencyError.Io { message: "Failed to open lock file: ${lock_path}" },
+    }
+    let locked = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.Exclusive)
+    if locked is .Err(_) {
+        let cl = try std.sys.Fs.close(move lock_fd)
+        if cl is .Err(_) {
+            fail FrecencyError.Io { message: "Failed to acquire lock and close descriptor: ${lock_path}" }
+        }
+        fail FrecencyError.Io { message: "Failed to acquire lock: ${lock_path}" }
+    }
+    let nonce = std.sys.Clock.now()
+    let op = try record_frecency_unlocked(path, id, now_ts, nonce)
+    let ul = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.Unlock)
+    let cl = try std.sys.Fs.close(move lock_fd)
+    if op is .Err(e) {
+        fail e
+    }
+    if ul is .Err(_) || cl is .Err(_) {
+        fail FrecencyError.Io { message: "Failed to release lock: ${lock_path}" }
+    }
+}
+
+pub fn make_boost_lookup(table: Map<str, FrecencyStat>, now_ts: u64) -> BoostLookup {
+    let map = Map.new<str, i64>()
+    let hashes = Set.new<u64>()
+    let keys = table.keys_view()
+    let i: u64 = 0
+    while i < keys.len {
+        let k = keys[i]
+        if table.lookup(k) is .Some(st) {
+            map.insert(k.clone(), frecency_boost(st.count, st.last_ts, now_ts))
+            let _ = hashes.insert(fnv1a_str(k))
+        }
+        i += 1
+    }
+    BoostLookup { map: map, hashes: hashes }
+}
+
+priv fn lookup_boost(boosts: BoostLookup, kind_s: [u8], name: [u8], target: [u8], mut id_scratch: std.bytes.Bytes) -> i64 {
+    if boosts.hashes.is_empty() {
+        return 0
+    }
+    let use_name = bytes_eq(kind_s, "cmd") || target.len == 0u64
+    let key = if use_name { name } else { target }
+    let h = fnv1a_id(kind_s, key)
+    if !boosts.hashes.contains(h) {
+        return 0
+    }
+    id_scratch.clear()
+    id_scratch.push_bytes(kind_s)
+    id_scratch.push_byte(58u8)
+    id_scratch.push_bytes(key)
+    let key_str = (try id_scratch.to_str()).ok() ?? ""
+    boosts.map.lookup(key_str) ?? 0
+}
+
+pub fn default_query_history_path(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".local/state/bloodcast/query_history.tsv")
+}
+
+pub fn normalize_history_query(raw: str) -> str {
+    let rb: [u8] = raw
+    if rb.len == 0u64 {
+        return ""
+    }
+    let ci: u64 = 0u64
+    while ci < rb.len {
+        let c = rb[ci]
+        if (c < 32u8 && c != 9u8) || c == 127u8 {
+            return ""
+        }
+        ci += 1u64
+    }
+    let folded = std.bytes.Bytes.with_capacity(rb.len)
+    fold_utf8_into(rb, true, mut folded)
+    let fb = folded.view_of()
+    let norm = std.bytes.Bytes.with_capacity(fb.len + 2u64)
+    let i: u64 = 0u64
+    let pending_sp = false
+    while i < fb.len {
+        let b = fb[i]
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            if norm.len() > 0u64 {
+                pending_sp = true
+            }
+        } else {
+            if pending_sp {
+                norm.push_byte(32u8)
+                pending_sp = false
+            }
+            norm.push_byte(b)
+        }
+        i += 1u64
+    }
+    let nb = norm.view_of()
+    if nb.len == 0u64 {
+        return ""
+    }
+    if nb[0] == 62u8 {
+        let p: u64 = 1u64
+        while p < nb.len && nb[p] == 32u8 {
+            p += 1u64
+        }
+        if p >= nb.len {
+            return ""
+        }
+        let fnorm = std.bytes.Bytes.with_capacity(nb.len - p + 2u64)
+        fnorm.push_byte(62u8)
+        fnorm.push_byte(32u8)
+        fnorm.push_bytes(nb[p..nb.len])
+        if fnorm.len() > 128u64 {
+            return ""
+        }
+        return (try fnorm.into_str()).ok() ?? ""
+    }
+    if nb.len > 128u64 {
+        return ""
+    }
+    let out = (try norm.into_str()).ok() ?? ""
+    if out == "/" || out == "~" || out == "~/" {
+        return ""
+    }
+    out
+}
+
+priv fn evict_query_history_cap(mut qh: Vec<QueryHistEntry>) {
+    while qh.len() > 500u64 {
+        let drop: u64 = 0u64
+        let i: u64 = 1u64
+        while i < qh.len() {
+            if qh[i].last_ts < qh[drop].last_ts {
+                drop = i
+            }
+            i += 1u64
+        }
+        let last = qh.len() - 1u64
+        if drop != last {
+            qh.swap(drop, last)
+        }
+        qh.truncate(last)
+    }
+}
+
+pub fn load_query_history(path: str) -> Vec<QueryHistEntry> needs { std.sys.Fs } {
+    let qh = Vec.new<QueryHistEntry>()
+    if path.is_empty() {
+        return qh
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return qh,
+        std.Malformed { .. } => return qh,
+    }
+    let lines = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let clean = lines[i]
+        if !clean.is_empty() {
+            let parts = clean.split("\t")
+            if parts.len() == 4u64 {
+                let q = parts[0]
+                let id = parts[1]
+                if !q.is_empty() && !id.is_empty() && !has_control_byte(q) && !has_control_byte(id) {
+                    if (try std.num.parse_u64(parts[2])).ok() is .Some(cnt) {
+                        if cnt > 0u64 {
+                            if (try std.num.parse_u64(parts[3])).ok() is .Some(ts) {
+                                let merged = false
+                                let j: u64 = 0u64
+                                while j < qh.len() {
+                                    if qh[j].query == q && qh[j].id == id {
+                                        if cnt > qh[j].count {
+                                            qh[j].count = cnt
+                                        }
+                                        if ts > qh[j].last_ts {
+                                            qh[j].last_ts = ts
+                                        }
+                                        merged = true
+                                        break
+                                    }
+                                    j += 1u64
+                                }
+                                if !merged {
+                                    qh.push(QueryHistEntry {
+                                        query: q.clone(),
+                                        id: id.clone(),
+                                        count: cnt,
+                                        last_ts: ts,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    evict_query_history_cap(mut qh)
+    qh
+}
+
+pub fn apply_query_history_in_memory(mut qh: Vec<QueryHistEntry>, norm_q: str, act_id: str, act_ts: u64) {
+    if norm_q.is_empty() || act_id.is_empty() {
+        return
+    }
+    let i: u64 = 0u64
+    while i < qh.len() {
+        if qh[i].query == norm_q && qh[i].id == act_id {
+            if qh[i].count < 1000000u64 {
+                qh[i].count += 1u64
+            }
+            if act_ts > qh[i].last_ts {
+                qh[i].last_ts = act_ts
+            }
+            return
+        }
+        i += 1u64
+    }
+    qh.push(QueryHistEntry {
+        query: norm_q.clone(),
+        id: act_id.clone(),
+        count: 1u64,
+        last_ts: act_ts,
+    })
+    evict_query_history_cap(mut qh)
+}
+
+pub fn query_history_boost_value(count: u64, last_ts: u64, now_ts: u64, exact: bool) -> i64 {
+    if count == 0u64 {
+        return 0
+    }
+    let capped = if count > 1000000u64 { 1000000u64 } else { count }
+    let elapsed = if now_ts > last_ts { now_ts - last_ts } else { 0u64 }
+    let age_days = elapsed / 86400u64
+    let rec: i64 = if age_days == 0u64 {
+        120
+    } else if age_days <= 2u64 {
+        80
+    } else if age_days <= 6u64 {
+        50
+    } else if age_days <= 29u64 {
+        20
+    } else {
+        0
+    }
+    if exact {
+        let freq = (std.f64.ln((capped + 1u64).to_f64()) * 55.0).to_i64()
+        let total = 420 + freq + (rec / 2)
+        if total > 680 { 680 } else { total }
+    } else {
+        let freq = (std.f64.ln((capped + 1u64).to_f64()) * 20.0).to_i64()
+        let total = 80 + freq + (rec / 4)
+        if total > 160 { 160 } else { total }
+    }
+}
+
+pub fn query_history_boosts(qh: Vec<QueryHistEntry>, norm_q: str, now_ts: u64) -> Map<str, i64> {
+    let out = Map.new<str, i64>()
+    if qh.is_empty() || norm_q.is_empty() {
+        return out
+    }
+    let i: u64 = 0u64
+    while i < qh.len() {
+        let e = qh[i]
+        let is_exact = e.query == norm_q
+        let is_prefix = !is_exact && e.query.starts_with(norm_q)
+        if is_exact || is_prefix {
+            let b = query_history_boost_value(e.count, e.last_ts, now_ts, is_exact)
+            let prev = out.lookup(e.id) ?? 0
+            if b > prev {
+                out.insert(e.id.clone(), b)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn apply_query_history_to_rows(
+    index: Index,
+    allow_index_inject: bool,
+    qh: Vec<QueryHistEntry>,
+    norm_q: str,
+    now_ts: u64,
+    limit: u64,
+    mut rows: Vec<UiRow>,
+) {
+    if qh.is_empty() || norm_q.is_empty() {
+        if rows.len() > limit {
+            rows.truncate(limit)
+        }
+        return
+    }
+    let qboosts = query_history_boosts(qh, norm_q, now_ts)
+    if qboosts.is_empty() {
+        if rows.len() > limit {
+            rows.truncate(limit)
+        }
+        return
+    }
+    let i: u64 = 0u64
+    while i < rows.len() {
+        if qboosts.lookup(rows[i].id) is .Some(qb) {
+            rows[i].score += qb
+        }
+        i += 1u64
+    }
+    if allow_index_inject {
+        let k: u64 = 0u64
+        while k < qh.len() {
+            if qh[k].query == norm_q {
+                let target_id = qh[k].id
+                let present = false
+                let ri: u64 = 0u64
+                while ri < rows.len() {
+                    if rows[ri].id == target_id {
+                        present = true
+                        break
+                    }
+                    ri += 1u64
+                }
+                if !present {
+                    let qb = qboosts.lookup(target_id) ?? 0
+                    let ei: u64 = 0u64
+                    while ei < index.entries.len() {
+                        let e = index.entries[ei]
+                        let eid = make_entry_id_str(index, e)
+                        if eid == target_id {
+                            rows.push(UiRow {
+                                kind: e.kind,
+                                name: std.text.from_utf8_lossy(entry_name_slice(index, e)),
+                                target: std.text.from_utf8_lossy(entry_target_slice(index, e)),
+                                id: eid,
+                                score: 600 + qb + e.frecency_boost,
+                                entry_idx: ei,
+                            })
+                            break
+                        }
+                        ei += 1u64
+                    }
+                }
+            }
+            k += 1u64
+        }
+    }
+    let s: u64 = 1u64
+    while s < rows.len() {
+        let p = s
+        while p > 0u64 && ui_row_better(rows[p], rows[p - 1u64]) {
+            rows.swap(p, p - 1u64)
+            p -= 1u64
+        }
+        s += 1u64
+    }
+    if rows.len() > limit {
+        rows.truncate(limit)
+    }
+}
+
+priv fn wall_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1000000000).to_u64() } else { 0u64 }
+}
+
+priv fn default_frecency_path(home: str) -> str {
+    if home.is_empty() {
+        return ""
+    }
+    std.path.join(home, ".local/state/bloodcast/frecency.tsv")
+}
