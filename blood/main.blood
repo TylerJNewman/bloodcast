@@ -170,6 +170,9 @@ extern service MacUI {
     fn files_copy(mut buf: [u8]) -> u64 = "bc_ui_files_copy";
     fn recent_start(home: [u8]) = "bc_ui_recent_start";
     fn recent_copy(mut buf: [u8]) -> u64 = "bc_ui_recent_copy";
+    fn record_frecency_async(path: [u8], id: [u8], now_ts: u64) = "bc_ui_record_frecency_async";
+    fn frecency_pending() -> u32 = "bc_ui_frecency_pending";
+    fn apps_check_start(home: [u8], frec_path: [u8]) = "bc_ui_apps_check_start";
     fn shutdown() = "bc_ui_shutdown";
 }
 
@@ -5086,9 +5089,29 @@ priv fn open_user_config(config_dir: str, config_path: str) -> i32 needs { std.s
     MacUI.open_text_file(config_path)
 }
 
+priv fn apply_frecency_in_memory(
+    mut table: Map<str, FrecencyStat>,
+    mut boosts: BoostLookup,
+    mut index: Index,
+    act_id: str,
+    eidx: u64,
+    act_ts: u64,
+) {
+    let prev = table.lookup(act_id) ?? FrecencyStat { count: 0u64, last_ts: 0u64 }
+    let next_count = if prev.count < 1000000u64 { prev.count + 1u64 } else { prev.count }
+    let next_ts = if prev.last_ts > act_ts { prev.last_ts } else { act_ts }
+    table.insert(act_id.clone(), FrecencyStat { count: next_count, last_ts: next_ts })
+    let new_boost = frecency_boost(next_count, next_ts, act_ts)
+    boosts.map.insert(act_id.clone(), new_boost)
+    let _ = boosts.hashes.insert(fnv1a_str(act_id))
+    if eidx < index.entries.len() {
+        index.entries[eidx].frecency_boost = new_boost
+    }
+}
+
 priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
     let now_ts = wall_secs()
-    let table = try {
+    let frec_table = try {
         load_frecency_table(frec_path, allow_missing)?
     } catch {
         FrecencyError.Io { message } => {
@@ -5107,7 +5130,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let walk_sig = walk_config_signature(cfg)
     apply_ui_config(cfg, walk_sig)
 
-    let boosts = make_boost_lookup(table, now_ts)
+    let boosts = make_boost_lookup(frec_table, now_ts)
     let index = load_live_index(home, cfg, boosts)
     let cache_path = default_files_cache_path(home)
     let file_index = load_file_index_cache_for(cache_path, walk_sig)
@@ -5126,6 +5149,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     }
     if !home.is_empty() {
         MacUI.files_start(home)
+        MacUI.apps_check_start(home, frec_path)
     }
 
     let m = fuzzy.Matcher.new(.Insensitive)
@@ -5189,12 +5213,50 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 }
                 render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
             }
-        } else if ev.kind == 3u32 || ev.kind == 4u32 {
+        } else if ev.kind == 4u32 {
+            render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
             let cur_ts = wall_secs()
             let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
-            let cfg_changed = (ev.kind == 3u32) || (new_stamp != last_cfg_stamp)
             let walk_changed = false
-            if cfg_changed {
+            if new_stamp != last_cfg_stamp {
+                last_cfg_stamp = new_stamp
+                let prev_walk_sig = walk_sig
+                cfg = load_config(config_path)
+                walk_sig = walk_config_signature(cfg)
+                apply_ui_config(cfg, walk_sig)
+                if !config_dir.is_empty() {
+                    MacUI.watch_config(config_dir)
+                }
+                if walk_sig != prev_walk_sig {
+                    walk_changed = true
+                    file_index = empty_file_index()
+                    if !cfg.default_folders {
+                        recent_index = empty_file_index()
+                    }
+                }
+                index = load_live_index(home, cfg, boosts)
+                render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
+            }
+            if !home.is_empty() {
+                if cfg.default_folders {
+                    MacUI.recent_start(home)
+                } else {
+                    recent_index = empty_file_index()
+                }
+                if cur_ts >= last_refresh_ts + 30u64 {
+                    MacUI.apps_check_start(home, frec_path)
+                    last_refresh_ts = cur_ts
+                }
+                if walk_changed || cur_ts >= last_files_ts + 300u64 {
+                    MacUI.files_start(home)
+                    last_files_ts = cur_ts
+                }
+            }
+        } else if ev.kind == 3u32 {
+            let cur_ts = wall_secs()
+            let new_stamp = if !config_path.is_empty() { MacUI.config_stamp(config_path) } else { 0u64 }
+            let walk_changed = false
+            if ev.row_index == 0u32 || new_stamp != last_cfg_stamp {
                 last_cfg_stamp = new_stamp
                 let prev_walk_sig = walk_sig
                 cfg = load_config(config_path)
@@ -5211,20 +5273,21 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     }
                 }
             }
-            if ev.kind == 3u32 || cfg_changed || cur_ts >= last_refresh_ts + 30u64 {
+            if MacUI.frecency_pending() == 0u32 {
                 if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
-                    boosts = make_boost_lookup(fresh_tbl, cur_ts)
+                    frec_table = fresh_tbl
                 }
-                index = load_live_index(home, cfg, boosts)
-                last_refresh_ts = cur_ts
             }
+            boosts = make_boost_lookup(frec_table, cur_ts)
+            index = load_live_index(home, cfg, boosts)
+            last_refresh_ts = cur_ts
             if !home.is_empty() {
                 if cfg.default_folders {
                     MacUI.recent_start(home)
                 } else {
                     recent_index = empty_file_index()
                 }
-                if ev.kind == 3u32 || walk_changed || cur_ts >= last_files_ts + 300u64 {
+                if ev.row_index == 0u32 || walk_changed || cur_ts >= last_files_ts + 300u64 {
                     MacUI.files_start(home)
                     last_files_ts = cur_ts
                 }
@@ -5262,11 +5325,11 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 let rk = rows[ridx].kind
                 let rt = rows[ridx].target.clone()
                 if rk == 0u8 || rk == 2u8 || rk == 3u8 {
+                    MacUI.hide()
                     let _ = MacUI.copy_text(rt)
-                    MacUI.hide()
                 } else if rk == 1u8 && rt.starts_with("open:") {
-                    let _ = MacUI.copy_text(rt[5u64..rt.len()])
                     MacUI.hide()
+                    let _ = MacUI.copy_text(rt[5u64..rt.len()])
                 }
             }
         } else if ev.kind == 5u32 {
@@ -5281,16 +5344,8 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     let rrc = MacUI.reveal_path(rt)
                     if rrc == 0 && !frec_path.is_empty() {
                         let act_ts = wall_secs()
-                        if (try record_frecency(frec_path, act_id, act_ts)).is_ok() {
-                            if (try load_frecency_table(frec_path, true)).ok() is .Some(tbl) {
-                                boosts = make_boost_lookup(tbl, act_ts)
-                                if eidx < index.entries.len() {
-                                    if tbl.lookup(act_id) is .Some(st) {
-                                        index.entries[eidx].frecency_boost = frecency_boost(st.count, st.last_ts, act_ts)
-                                    }
-                                }
-                            }
-                        }
+                        apply_frecency_in_memory(mut frec_table, mut boosts, mut index, act_id, eidx, act_ts)
+                        MacUI.record_frecency_async(frec_path, act_id, act_ts)
                     }
                 }
             }
@@ -5317,9 +5372,12 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         MacUI.watch_config(config_dir)
                     }
                     let cur_ts = wall_secs()
-                    if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
-                        boosts = make_boost_lookup(fresh_tbl, cur_ts)
+                    if MacUI.frecency_pending() == 0u32 {
+                        if (try load_frecency_table(frec_path, allow_missing)).ok() is .Some(fresh_tbl) {
+                            frec_table = fresh_tbl
+                        }
                     }
+                    boosts = make_boost_lookup(frec_table, cur_ts)
                     index = load_live_index(home, cfg, boosts)
                     last_refresh_ts = cur_ts
                     if !home.is_empty() {
@@ -5352,16 +5410,8 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 }
                 if act_rc == 0 && !frec_path.is_empty() {
                     let act_ts = wall_secs()
-                    if (try record_frecency(frec_path, act_id, act_ts)).is_ok() {
-                        if (try load_frecency_table(frec_path, true)).ok() is .Some(tbl) {
-                            boosts = make_boost_lookup(tbl, act_ts)
-                            if eidx < index.entries.len() {
-                                if tbl.lookup(act_id) is .Some(st) {
-                                    index.entries[eidx].frecency_boost = frecency_boost(st.count, st.last_ts, act_ts)
-                                }
-                            }
-                        }
-                    }
+                    apply_frecency_in_memory(mut frec_table, mut boosts, mut index, act_id, eidx, act_ts)
+                    MacUI.record_frecency_async(frec_path, act_id, act_ts)
                 }
             }
         }

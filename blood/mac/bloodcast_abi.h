@@ -81,6 +81,20 @@ uint64_t bc_ui_files_len(void);
 uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap);
 void bc_ui_recent_start(const uint8_t *home_ptr, size_t home_len);
 uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap);
+void bc_ui_record_frecency_async(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *id_ptr,
+    size_t id_len,
+    uint64_t now_ts
+);
+uint32_t bc_ui_frecency_pending(void);
+void bc_ui_apps_check_start(
+    const uint8_t *home_ptr,
+    size_t home_len,
+    const uint8_t *frec_ptr,
+    size_t frec_len
+);
 void bc_ui_shutdown(void);
 
 #endif

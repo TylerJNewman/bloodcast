@@ -6,6 +6,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
 #import <dirent.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <math.h>
 #import <pthread.h>
@@ -13,6 +14,7 @@
 #import <stdatomic.h>
 #import <string.h>
 #import <strings.h>
+#import <sys/file.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -25,7 +27,15 @@ enum {
     BC_HEADER_H = 58,
     BC_ROW_H = 42,
     BC_LIST_PAD = 10,
+    BC_EV_Q_CAP = 64,
+    BC_WAKE_SUBTYPE = 0x4243,
+    BC_WAKE_DATA1 = 0x4243574B,
 };
+
+typedef struct {
+    uint32_t kind;
+    uint32_t row_index;
+} bc_queued_ev_t;
 
 typedef struct {
     int is_light;
@@ -75,14 +85,17 @@ static NSMutableArray<NSString *> *g_result_targets = nil;
 static uint32_t g_result_count = 0;
 static int32_t g_selected = 0;
 
-static volatile uint32_t g_pending_event = BC_EV_QUIT;
-static volatile int g_has_pending_event = 0;
-static volatile uint32_t g_pending_row = 0;
+static bc_queued_ev_t g_ev_q[BC_EV_Q_CAP];
+static uint32_t g_ev_head = 0;
+static uint32_t g_ev_tail = 0;
+static uint32_t g_ev_count = 0;
 static volatile int g_files_ready_flag = 0;
 static volatile int g_recent_ready_flag = 0;
+static volatile int g_apps_refresh_flag = 0;
 static atomic_int g_should_stop = 0;
 static int g_initialized = 0;
 static pid_t g_prev_pid = 0;
+static uint64_t g_launch_gen = 0;
 
 static pthread_mutex_t g_files_mu = PTHREAD_MUTEX_INITIALIZER;
 static dispatch_group_t g_files_group = nil;
@@ -97,10 +110,24 @@ static int g_recent_scanning = 0;
 static int g_recent_rescan_queued = 0;
 static char g_recent_home[4096];
 
+static pthread_mutex_t g_frec_mu = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_queue_t g_frec_queue = nil;
+static dispatch_group_t g_frec_group = nil;
+static atomic_int g_frec_pending = 0;
+static atomic_uint_fast64_t g_frec_seq = 0;
+
+static pthread_mutex_t g_apps_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_apps_checking = 0;
+static int g_apps_stamp_init = 0;
+static uint64_t g_last_apps_stamp = 0;
+static uint64_t g_last_frec_stamp = 0;
+static uint64_t g_own_frec_stamp = 0;
+
 static EventHandlerRef g_event_handler = NULL;
 static EventHotKeyRef g_hotkey_ref = NULL;
 static dispatch_source_t g_sigterm_src = nil;
 static dispatch_source_t g_sigint_src = nil;
+static dispatch_queue_t g_ql_queue = nil;
 static NSTask *g_ql_task = nil;
 
 static NSString *g_current_query = @"";
@@ -158,8 +185,8 @@ static void bc_wake_app(void) {
                                           timestamp:0
                                        windowNumber:0
                                             context:nil
-                                            subtype:0
-                                              data1:0
+                                            subtype:BC_WAKE_SUBTYPE
+                                              data1:BC_WAKE_DATA1
                                               data2:0];
         if (wake != nil) {
             [NSApp postEvent:wake atStart:YES];
@@ -167,11 +194,97 @@ static void bc_wake_app(void) {
     }
 }
 
+static int bc_can_deliver_bg_ready(void) {
+    if (g_panel == nil || !g_panel.isVisible) {
+        return 1;
+    }
+    return [g_current_query hasPrefix:@">"] ? 1 : 0;
+}
+
+static int bc_can_deliver_apps_refresh(void) {
+    return (g_panel == nil || !g_panel.isVisible) ? 1 : 0;
+}
+
+static void bc_wake_if_deferred_ready(void) {
+    if ((bc_can_deliver_bg_ready() && (g_files_ready_flag || g_recent_ready_flag)) ||
+        (bc_can_deliver_apps_refresh() && g_apps_refresh_flag)) {
+        bc_wake_app();
+    }
+}
+
 static void bc_emit_event(uint32_t ev, uint32_t row_idx) {
-    g_pending_event = ev;
-    g_pending_row = row_idx;
-    g_has_pending_event = 1;
+    if (ev == BC_EV_QUERY && g_ev_count > 0) {
+        uint32_t last = (g_ev_tail + BC_EV_Q_CAP - 1u) % BC_EV_Q_CAP;
+        if (g_ev_q[last].kind == BC_EV_QUERY) {
+            g_ev_q[last].row_index = row_idx;
+            bc_wake_app();
+            return;
+        }
+    }
+    if (g_ev_count >= BC_EV_Q_CAP) {
+        if (ev == BC_EV_QUERY) {
+            bc_wake_app();
+            return;
+        }
+        g_ev_head = (g_ev_head + 1u) % BC_EV_Q_CAP;
+        g_ev_count--;
+    }
+    g_ev_q[g_ev_tail].kind = ev;
+    g_ev_q[g_ev_tail].row_index = row_idx;
+    g_ev_tail = (g_ev_tail + 1u) % BC_EV_Q_CAP;
+    g_ev_count++;
     bc_wake_app();
+}
+
+static void bc_dismiss_panel_visual(void) {
+    if (g_panel != nil && g_panel.isVisible) {
+        [g_panel orderOut:nil];
+        [CATransaction flush];
+    }
+    bc_wake_if_deferred_ready();
+}
+
+static void bc_hide_app_if_panel_hidden(void) {
+    if (g_panel != nil && !g_panel.isVisible && [NSApp isActive]) {
+        [NSApp hide:nil];
+    }
+}
+
+static int bc_should_dismiss_on_activate(uint32_t idx) {
+    if (idx >= g_result_count || idx >= (uint32_t)g_result_targets.count) {
+        return 1;
+    }
+    if (g_result_kinds[idx] == 1 && [g_result_targets[idx] isEqualToString:@"search files"]) {
+        return 0;
+    }
+    return 1;
+}
+
+static void bc_trigger_activate(uint32_t idx) {
+    if (idx >= g_result_count) {
+        return;
+    }
+    if (bc_should_dismiss_on_activate(idx)) {
+        bc_dismiss_panel_visual();
+    }
+    bc_emit_event(BC_EV_ACTIVATE, idx);
+}
+
+static void bc_trigger_path_action(uint32_t ev, uint32_t idx) {
+    if (idx >= g_result_count) {
+        return;
+    }
+    uint8_t k = g_result_kinds[idx];
+    BOOL dismiss = (k == 0 || k == 2 || k == 3);
+    if (!dismiss && ev == BC_EV_COPY_PATH && k == 1 &&
+        idx < (uint32_t)g_result_targets.count &&
+        [g_result_targets[idx] hasPrefix:@"open:"]) {
+        dismiss = YES;
+    }
+    if (dismiss) {
+        bc_dismiss_panel_visual();
+    }
+    bc_emit_event(ev, idx);
 }
 
 static NSColor *bc_rgba(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
@@ -609,7 +722,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
     (void)event;
     if (self.rowIndex < g_result_count) {
         g_selected = (int32_t)self.rowIndex;
-        bc_emit_event(BC_EV_ACTIVATE, self.rowIndex);
+        bc_trigger_activate(self.rowIndex);
     }
 }
 
@@ -718,7 +831,7 @@ static void bc_toggle_panel(void) {
         return;
     }
     if (g_panel.isVisible) {
-        [g_panel orderOut:nil];
+        bc_dismiss_panel_visual();
         [NSApp hide:nil];
     } else {
         bc_show_panel();
@@ -735,12 +848,58 @@ static void bc_toggle_panel(void) {
     return YES;
 }
 
+- (void)keyDown:(NSEvent *)event {
+    unsigned short kc = event.keyCode;
+    if (kc == 36 || kc == 76) {
+        if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
+            bc_trigger_activate((uint32_t)g_selected);
+        }
+        return;
+    }
+    if (kc == 53) {
+        if (g_search_field != nil && g_search_field.stringValue.length > 0) {
+            g_search_field.stringValue = @"";
+            g_current_query = @"";
+            g_selected = 0;
+            bc_emit_event(BC_EV_QUERY, 0);
+        } else {
+            bc_dismiss_panel_visual();
+            [NSApp hide:nil];
+        }
+        return;
+    }
+    if (kc == 125) {
+        if (g_result_count > 0) {
+            g_selected = (g_selected + 1) % (int32_t)g_result_count;
+            bc_refresh_selection_visuals();
+        }
+        return;
+    }
+    if (kc == 126) {
+        if (g_result_count > 0) {
+            g_selected = (g_selected - 1 + (int32_t)g_result_count) % (int32_t)g_result_count;
+            bc_refresh_selection_visuals();
+        }
+        return;
+    }
+    if (kc == 48) {
+        if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
+            bc_emit_event(BC_EV_TAB, (uint32_t)g_selected);
+        }
+        return;
+    }
+    if (g_search_field != nil) {
+        [self makeFirstResponder:g_search_field];
+    }
+    [super keyDown:event];
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     NSString *chars = event.charactersIgnoringModifiers;
     if (mods == NSEventModifierFlagCommand && (event.keyCode == 36 || event.keyCode == 76)) {
         if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
-            bc_emit_event(BC_EV_REVEAL, (uint32_t)g_selected);
+            bc_trigger_path_action(BC_EV_REVEAL, (uint32_t)g_selected);
             return YES;
         }
     }
@@ -748,13 +907,13 @@ static void bc_toggle_panel(void) {
         unichar ch = [chars characterAtIndex:0];
         if (ch == 'o' || ch == 'O') {
             if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
-                bc_emit_event(BC_EV_REVEAL, (uint32_t)g_selected);
+                bc_trigger_path_action(BC_EV_REVEAL, (uint32_t)g_selected);
                 return YES;
             }
         }
         if (ch == 'c' || ch == 'C') {
             if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
-                bc_emit_event(BC_EV_COPY_PATH, (uint32_t)g_selected);
+                bc_trigger_path_action(BC_EV_COPY_PATH, (uint32_t)g_selected);
                 return YES;
             }
         }
@@ -766,7 +925,7 @@ static void bc_toggle_panel(void) {
             if (idx < g_result_count) {
                 g_selected = (int32_t)idx;
                 bc_refresh_selection_visuals();
-                bc_emit_event(BC_EV_ACTIVATE, idx);
+                bc_trigger_activate(idx);
                 return YES;
             }
         }
@@ -775,12 +934,13 @@ static void bc_toggle_panel(void) {
             return YES;
         }
         if (ch == ',') {
+            bc_dismiss_panel_visual();
             bc_emit_event(BC_EV_OPEN_CONFIG, 0);
             return YES;
         }
         if (ch == 'y' || ch == 'Y') {
             if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
-                bc_emit_event(BC_EV_QUICKLOOK, (uint32_t)g_selected);
+                bc_trigger_path_action(BC_EV_QUICKLOOK, (uint32_t)g_selected);
                 return YES;
             }
         }
@@ -819,9 +979,7 @@ static void bc_toggle_panel(void) {
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     (void)notification;
-    if (g_panel != nil && g_panel.isVisible) {
-        [g_panel orderOut:nil];
-    }
+    bc_dismiss_panel_visual();
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
@@ -855,9 +1013,11 @@ static void bc_toggle_panel(void) {
         }
         return YES;
     }
-    if (commandSelector == @selector(insertNewline:)) {
+    if (commandSelector == @selector(insertNewline:) ||
+        commandSelector == @selector(insertLineBreak:) ||
+        commandSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
         if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
-            bc_emit_event(BC_EV_ACTIVATE, (uint32_t)g_selected);
+            bc_trigger_activate((uint32_t)g_selected);
         }
         return YES;
     }
@@ -874,7 +1034,7 @@ static void bc_toggle_panel(void) {
             g_selected = 0;
             bc_emit_event(BC_EV_QUERY, 0);
         } else {
-            [g_panel orderOut:nil];
+            bc_dismiss_panel_visual();
             [NSApp hide:nil];
         }
         return YES;
@@ -1481,6 +1641,13 @@ int32_t bc_ui_init(uint32_t open_immediately) {
     if (g_initialized) {
         return 0;
     }
+    atomic_store(&g_should_stop, 0);
+    g_ev_head = 0;
+    g_ev_tail = 0;
+    g_ev_count = 0;
+    g_files_ready_flag = 0;
+    g_recent_ready_flag = 0;
+    g_apps_refresh_flag = 0;
     @autoreleasepool {
         g_result_names = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
         g_result_targets = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
@@ -1536,14 +1703,23 @@ int32_t bc_ui_wait_event(
     if (atomic_load(&g_should_stop)) {
         return 0;
     }
-    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag && !g_recent_ready_flag && !g_config_changed_flag) {
+    while (!atomic_load(&g_should_stop) &&
+           g_ev_count == 0 &&
+           !g_config_changed_flag &&
+           !(bc_can_deliver_bg_ready() && (g_files_ready_flag || g_recent_ready_flag)) &&
+           !(bc_can_deliver_apps_refresh() && g_apps_refresh_flag)) {
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
                                              untilDate:[NSDate distantFuture]
                                                 inMode:NSDefaultRunLoopMode
                                                dequeue:YES];
-            if (ev != nil && ev.type != NSEventTypeApplicationDefined) {
-                [NSApp sendEvent:ev];
+            if (ev != nil) {
+                BOOL is_wake = (ev.type == NSEventTypeApplicationDefined &&
+                                ev.subtype == BC_WAKE_SUBTYPE &&
+                                ev.data1 == BC_WAKE_DATA1);
+                if (!is_wake) {
+                    [NSApp sendEvent:ev];
+                }
             }
         }
     }
@@ -1552,22 +1728,27 @@ int32_t bc_ui_wait_event(
         return 0;
     }
     @autoreleasepool {
-        if (g_has_pending_event) {
-            out_ev->kind = g_pending_event;
-            out_ev->row_index = g_pending_row;
-            g_has_pending_event = 0;
+        if (g_ev_count > 0) {
+            out_ev->kind = g_ev_q[g_ev_head].kind;
+            out_ev->row_index = g_ev_q[g_ev_head].row_index;
+            g_ev_head = (g_ev_head + 1u) % BC_EV_Q_CAP;
+            g_ev_count--;
         } else if (g_config_changed_flag) {
             out_ev->kind = BC_EV_CONFIG_CHANGED;
             out_ev->row_index = 0;
             g_config_changed_flag = 0;
-        } else if (g_recent_ready_flag) {
+        } else if (bc_can_deliver_bg_ready() && g_recent_ready_flag) {
             out_ev->kind = BC_EV_RECENT_READY;
             out_ev->row_index = 0;
             g_recent_ready_flag = 0;
-        } else {
+        } else if (bc_can_deliver_bg_ready() && g_files_ready_flag) {
             out_ev->kind = BC_EV_FILES_READY;
             out_ev->row_index = 0;
             g_files_ready_flag = 0;
+        } else {
+            out_ev->kind = BC_EV_REFRESH;
+            out_ev->row_index = 1;
+            g_apps_refresh_flag = 0;
         }
         if (query_buf != NULL && query_cap > 0) {
             const char *utf8 = [g_current_query UTF8String] ?: "";
@@ -1640,10 +1821,13 @@ void bc_ui_render_results(void) {
 
 void bc_ui_hide(void) {
     @autoreleasepool {
-        if (g_panel != nil && g_panel.isVisible) {
-            [g_panel orderOut:nil];
-        }
-        [NSApp hide:nil];
+        bc_dismiss_panel_visual();
+        uint64_t gen = g_launch_gen;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen == g_launch_gen) {
+                bc_hide_app_if_panel_hidden();
+            }
+        });
     }
 }
 
@@ -1662,6 +1846,7 @@ void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len) {
                 editor.selectedRange = NSMakeRange(q.length, 0);
             }
         }
+        bc_wake_if_deferred_ready();
     }
 }
 
@@ -1671,13 +1856,36 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        NSURL *url = [NSURL fileURLWithPath:path];
-        NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
-        cfg.activates = YES;
-        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:cfg completionHandler:nil];
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                NSURL *url = [NSURL fileURLWithPath:path];
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                                      configuration:cfg
+                                                  completionHandler:^(NSRunningApplication *app, NSError *err) {
+                    if (err != nil || app == nil) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    } else {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    }
+                }];
+            }
+        });
     }
     return 0;
 }
@@ -1688,13 +1896,38 @@ int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        NSURL *url = [NSURL fileURLWithPath:path];
-        BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
-        return ok ? 0 : -3;
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                NSURL *url = [NSURL fileURLWithPath:path];
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [[NSWorkspace sharedWorkspace] openURL:url
+                                         configuration:cfg
+                                     completionHandler:^(NSRunningApplication *app, NSError *err) {
+                    if (err != nil || app == nil) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    } else {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    }
+                }];
+            }
+        });
     }
+    return 0;
 }
 
 int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
@@ -1706,28 +1939,54 @@ int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
         if (raw == nil || raw.length == 0) {
             return -2;
         }
-        NSURL *url = nil;
+        BOOL is_file = NO;
+        NSString *file_path = nil;
+        NSURL *web_url = nil;
         if ([raw isEqualToString:@"~"] || [raw hasPrefix:@"~/"]) {
             NSString *home = NSHomeDirectory();
-            NSString *expanded = [raw isEqualToString:@"~"] ? home : [home stringByAppendingString:[raw substringFromIndex:1]];
-            if (![[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
-                return -2;
-            }
-            url = [NSURL fileURLWithPath:expanded];
+            file_path = [raw isEqualToString:@"~"] ? home : [home stringByAppendingString:[raw substringFromIndex:1]];
+            is_file = YES;
         } else if ([raw hasPrefix:@"/"]) {
-            if (![[NSFileManager defaultManager] fileExistsAtPath:raw]) {
-                return -2;
-            }
-            url = [NSURL fileURLWithPath:raw];
+            file_path = raw;
+            is_file = YES;
         } else {
-            url = [NSURL URLWithString:raw];
-            if (url == nil || url.scheme.length == 0) {
+            web_url = [NSURL URLWithString:raw];
+            if (web_url == nil || web_url.scheme.length == 0) {
                 return -2;
             }
         }
-        BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
-        return ok ? 0 : -3;
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                NSURL *url = web_url;
+                if (is_file) {
+                    if (![[NSFileManager defaultManager] fileExistsAtPath:file_path]) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                        return;
+                    }
+                    url = [NSURL fileURLWithPath:file_path];
+                }
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [[NSWorkspace sharedWorkspace] openURL:url
+                                         configuration:cfg
+                                     completionHandler:^(NSRunningApplication *app, NSError *err) {
+                    if (err != nil || app == nil) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    } else {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                            bc_hide_app_if_panel_hidden();
+                        });
+                    }
+                }];
+            }
+        });
     }
+    return 0;
 }
 
 int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
@@ -1739,19 +1998,21 @@ int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
         if (script == nil || script.length == 0) {
             return -2;
         }
-        NSTask *task = [[NSTask alloc] init];
-        task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
-        task.arguments = @[@"-c", script];
-        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
-        task.standardInput = devNull;
-        task.standardOutput = devNull;
-        task.standardError = devNull;
-        NSError *err = nil;
-        if (![task launchAndReturnError:&err]) {
-            return -3;
-        }
-        return 0;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                NSTask *task = [[NSTask alloc] init];
+                task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+                task.arguments = @[@"-c", script];
+                NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+                task.standardInput = devNull;
+                task.standardOutput = devNull;
+                task.standardError = devNull;
+                NSError *err = nil;
+                [task launchAndReturnError:&err];
+            }
+        });
     }
+    return 0;
 }
 
 int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
@@ -1760,22 +2021,39 @@ int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        NSTask *task = [[NSTask alloc] init];
-        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
-        task.arguments = @[@"-t", path];
-        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
-        task.standardInput = devNull;
-        task.standardOutput = devNull;
-        task.standardError = devNull;
-        NSError *err = nil;
-        if (![task launchAndReturnError:&err]) {
-            return -3;
-        }
-        return 0;
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                NSTask *task = [[NSTask alloc] init];
+                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+                task.arguments = @[@"-t", path];
+                NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+                task.standardInput = devNull;
+                task.standardOutput = devNull;
+                task.standardError = devNull;
+                NSError *err = nil;
+                if (![task launchAndReturnError:&err]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                } else {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                }
+            }
+        });
     }
+    return 0;
 }
 
 int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
@@ -1784,11 +2062,22 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        NSURL *url = [NSURL fileURLWithPath:path];
-        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                NSURL *url = [NSURL fileURLWithPath:path];
+                [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            }
+        });
     }
     return 0;
 }
@@ -1799,24 +2088,42 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        if (g_ql_task != nil && g_ql_task.isRunning) {
-            [g_ql_task terminate];
+        if (g_ql_queue == nil) {
+            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+            g_ql_queue = dispatch_queue_create("com.bloodcast.quicklook", attr);
         }
-        g_ql_task = nil;
-        NSTask *task = [[NSTask alloc] init];
-        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/qlmanage"];
-        task.arguments = @[@"-p", path];
-        NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
-        task.standardOutput = devNull;
-        task.standardError = devNull;
-        NSError *err = nil;
-        if (![task launchAndReturnError:&err]) {
-            return -3;
-        }
-        g_ql_task = task;
+        g_launch_gen++;
+        dispatch_async(g_ql_queue, ^{
+            @autoreleasepool {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                if (g_ql_task != nil && g_ql_task.isRunning) {
+                    [g_ql_task terminate];
+                }
+                g_ql_task = nil;
+                NSTask *task = [[NSTask alloc] init];
+                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/qlmanage"];
+                task.arguments = @[@"-p", path];
+                NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
+                task.standardOutput = devNull;
+                task.standardError = devNull;
+                NSError *err = nil;
+                if ([task launchAndReturnError:&err]) {
+                    g_ql_task = task;
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                }
+            }
+        });
     }
     return 0;
 }
@@ -1837,20 +2144,27 @@ int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len) {
     }
 }
 
-static int bc_copy_target_app_and_window(AXUIElementRef *out_app, AXUIElementRef *out_win) {
+typedef struct {
+    NSUInteger count;
+    CGFloat primary_h;
+    NSRect visible[16];
+} bc_screens_snap_t;
+
+static int bc_copy_target_app_and_window_pid(pid_t target_pid, AXUIElementRef *out_app, AXUIElementRef *out_win) {
     *out_app = NULL;
     *out_win = NULL;
-    if (g_prev_pid <= 0 || g_prev_pid == getpid()) {
+    if (target_pid <= 0 || target_pid == getpid()) {
         return -2;
     }
-    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:g_prev_pid];
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:target_pid];
     if (target == nil || target.terminated) {
         return -2;
     }
-    AXUIElementRef app = AXUIElementCreateApplication(g_prev_pid);
+    AXUIElementRef app = AXUIElementCreateApplication(target_pid);
     if (app == NULL) {
         return -3;
     }
+    AXUIElementSetMessagingTimeout(app, 0.5f);
     CFTypeRef win_ref = NULL;
     AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref);
     if (err != kAXErrorSuccess || win_ref == NULL || CFGetTypeID(win_ref) != AXUIElementGetTypeID()) {
@@ -1867,27 +2181,17 @@ static int bc_copy_target_app_and_window(AXUIElementRef *out_app, AXUIElementRef
     return 0;
 }
 
-static int bc_set_front_window(double fx, double fy, double fw, double fh, int move_display) {
+static void bc_set_front_window_bg(pid_t target_pid, bc_screens_snap_t snap, double fx, double fy, double fw, double fh, int move_display) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted()) {
-            NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-            return -1;
-        }
         AXUIElementRef app = NULL;
         AXUIElementRef win = NULL;
-        int rc = bc_copy_target_app_and_window(&app, &win);
-        if (rc != 0) {
-            return rc;
+        int rc = bc_copy_target_app_and_window_pid(target_pid, &app, &win);
+        if (rc != 0 || snap.count == 0) {
+            if (win != NULL) CFRelease(win);
+            if (app != NULL) CFRelease(app);
+            return;
         }
-
-        NSArray<NSScreen *> *screens = [NSScreen screens];
-        if (screens.count == 0) {
-            CFRelease(win);
-            CFRelease(app);
-            return -5;
-        }
-        CGFloat primary_h = screens[0].frame.size.height;
+        AXUIElementSetMessagingTimeout(win, 0.5f);
 
         CFTypeRef pos_val = NULL;
         CFTypeRef size_val = NULL;
@@ -1905,10 +2209,10 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         CGFloat cx = cur_pt.x + cur_sz.width * 0.5;
         CGFloat cy = cur_pt.y + cur_sz.height * 0.5;
         NSUInteger cur_idx = 0;
-        for (NSUInteger i = 0; i < screens.count; i++) {
-            NSRect vf = screens[i].visibleFrame;
+        for (NSUInteger i = 0; i < snap.count; i++) {
+            NSRect vf = snap.visible[i];
             double sx = vf.origin.x;
-            double sy = primary_h - (vf.origin.y + vf.size.height);
+            double sy = snap.primary_h - (vf.origin.y + vf.size.height);
             if (cx >= sx && cx <= sx + vf.size.width && cy >= sy && cy <= sy + vf.size.height) {
                 cur_idx = i;
                 break;
@@ -1916,17 +2220,17 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         }
 
         NSUInteger target_idx = cur_idx;
-        if (move_display != 0 && screens.count > 1) {
+        if (move_display != 0 && snap.count > 1) {
             if (move_display > 0) {
-                target_idx = (cur_idx + 1) % screens.count;
+                target_idx = (cur_idx + 1) % snap.count;
             } else {
-                target_idx = (cur_idx + screens.count - 1) % screens.count;
+                target_idx = (cur_idx + snap.count - 1) % snap.count;
             }
         }
 
-        NSRect vf = screens[target_idx].visibleFrame;
+        NSRect vf = snap.visible[target_idx];
         double sx = vf.origin.x;
-        double sy = primary_h - (vf.origin.y + vf.size.height);
+        double sy = snap.primary_h - (vf.origin.y + vf.size.height);
         double sw = vf.size.width;
         double sh = vf.size.height;
 
@@ -1952,16 +2256,10 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
 
         AXValueRef p_ref = AXValueCreate(kAXValueTypeCGPoint, &np);
         AXValueRef s_ref = AXValueCreate(kAXValueTypeCGSize, &ns);
-        int status = 0;
-        if (p_ref == NULL || s_ref == NULL) {
-            status = -7;
-        } else {
-            AXError e1 = AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
-            AXError e2 = AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
-            AXError e3 = AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
-            if (e1 != kAXErrorSuccess && e2 != kAXErrorSuccess && e3 != kAXErrorSuccess) {
-                status = (int)e3;
-            }
+        if (p_ref != NULL && s_ref != NULL) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
+            AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
         }
         if (restore_enhanced) {
             AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
@@ -1970,7 +2268,35 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         if (s_ref != NULL) CFRelease(s_ref);
         CFRelease(win);
         CFRelease(app);
-        return status;
+    }
+}
+
+static int bc_set_front_window(double fx, double fy, double fw, double fh, int move_display) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) {
+            NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            return -1;
+        }
+        pid_t target_pid = g_prev_pid;
+        if (target_pid <= 0 || target_pid == getpid()) {
+            return -2;
+        }
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        if (screens.count == 0) {
+            return -5;
+        }
+        bc_screens_snap_t snap;
+        memset(&snap, 0, sizeof(snap));
+        snap.primary_h = screens[0].frame.size.height;
+        snap.count = screens.count < 16 ? screens.count : 16;
+        for (NSUInteger i = 0; i < snap.count; i++) {
+            snap.visible[i] = screens[i].visibleFrame;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            bc_set_front_window_bg(target_pid, snap, fx, fy, fw, fh, move_display);
+        });
+        return 0;
     }
 }
 
@@ -1981,28 +2307,45 @@ static int bc_close_captured_window_and_mission_control(void) {
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
             return -1;
         }
-        AXUIElementRef app = NULL;
-        AXUIElementRef win = NULL;
-        int rc = bc_copy_target_app_and_window(&app, &win);
-        if (rc != 0) {
-            return rc;
+        pid_t target_pid = g_prev_pid;
+        if (target_pid <= 0 || target_pid == getpid()) {
+            return -2;
         }
-        CFTypeRef close_btn = NULL;
-        AXError err = AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute, &close_btn);
-        int closed = 0;
-        if (err == kAXErrorSuccess && close_btn != NULL && CFGetTypeID(close_btn) == AXUIElementGetTypeID()) {
-            if (AXUIElementPerformAction((AXUIElementRef)close_btn, kAXPressAction) == kAXErrorSuccess) {
-                closed = 1;
+        g_launch_gen++;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                AXUIElementRef app = NULL;
+                AXUIElementRef win = NULL;
+                int rc = bc_copy_target_app_and_window_pid(target_pid, &app, &win);
+                if (rc != 0) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                    return;
+                }
+                AXUIElementSetMessagingTimeout(win, 0.5f);
+                CFTypeRef close_btn = NULL;
+                AXError err = AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute, &close_btn);
+                int closed = 0;
+                if (err == kAXErrorSuccess && close_btn != NULL && CFGetTypeID(close_btn) == AXUIElementGetTypeID()) {
+                    AXUIElementSetMessagingTimeout((AXUIElementRef)close_btn, 0.5f);
+                    if (AXUIElementPerformAction((AXUIElementRef)close_btn, kAXPressAction) == kAXErrorSuccess) {
+                        closed = 1;
+                    }
+                }
+                if (close_btn != NULL) CFRelease(close_btn);
+                CFRelease(win);
+                CFRelease(app);
+                if (closed) {
+                    NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
+                    [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        bc_hide_app_if_panel_hidden();
+                    });
+                }
             }
-        }
-        if (close_btn != NULL) CFRelease(close_btn);
-        CFRelease(win);
-        CFRelease(app);
-        if (!closed) {
-            return -8;
-        }
-        NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
-        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+        });
         return 0;
     }
 }
@@ -2034,8 +2377,15 @@ int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
             return bc_close_captured_window_and_mission_control();
         }
         if ([cmd isEqualToString:@"kill process cpu"]) {
-            NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Utilities/Activity Monitor.app"];
-            [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+            g_launch_gen++;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Utilities/Activity Monitor.app"];
+                    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                    cfg.activates = YES;
+                    [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:cfg completionHandler:nil];
+                }
+            });
             return 0;
         }
     }
@@ -2516,7 +2866,7 @@ static void bc_run_file_walk(const char *home) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!atomic_load(&g_should_stop)) {
             g_files_ready_flag = 1;
-            bc_wake_app();
+            bc_wake_if_deferred_ready();
         }
     });
 }
@@ -2724,7 +3074,7 @@ static void bc_run_recent_snap(const char *home) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!atomic_load(&g_should_stop)) {
             g_recent_ready_flag = 1;
-            bc_wake_app();
+            bc_wake_if_deferred_ready();
         }
     });
 }
@@ -2793,12 +3143,447 @@ uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap) {
     return copied;
 }
 
+static uint64_t bc_fnv1a_mix(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; i++) {
+        h = (h ^ (uint64_t)p[i]) * 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t bc_stat_stamp(const char *path) {
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return 0;
+    }
+    uint64_t vals[4] = {
+        (uint64_t)st.st_mtimespec.tv_sec,
+        (uint64_t)st.st_mtimespec.tv_nsec,
+        (uint64_t)st.st_size,
+        (uint64_t)st.st_ino,
+    };
+    uint64_t h = bc_fnv1a_mix(14695981039346656037ULL, vals, sizeof(vals));
+    return h == 0 ? 1ULL : h;
+}
+
+static void bc_mkdir_p_parent(const char *path) {
+    char dir[4096];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(dir)) return;
+    memcpy(dir, path, len + 1);
+    char *slash = strrchr(dir, '/');
+    if (slash == NULL || slash == dir) return;
+    *slash = '\0';
+    for (char *p = dir + 1; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(dir, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(dir, 0700);
+}
+
+static int bc_parse_u64_strict(const char *s, size_t len, uint64_t *out) {
+    if (len == 0 || len > 20) return -1;
+    uint64_t v = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < '0' || c > '9') return -1;
+        uint64_t d = (uint64_t)(c - '0');
+        if (v > (UINT64_MAX - d) / 10ULL) return -1;
+        v = v * 10ULL + d;
+    }
+    *out = v;
+    return 0;
+}
+
+typedef struct {
+    const char *id;
+    size_t id_len;
+    uint64_t count;
+    uint64_t last_ts;
+} bc_frec_row_t;
+
+static void bc_write_frecency_bg(const char *path, const char *id, size_t id_len, uint64_t now_ts) {
+    bc_mkdir_p_parent(path);
+    char lock_p[4096];
+    if (snprintf(lock_p, sizeof(lock_p), "%s.lock", path) >= (int)sizeof(lock_p)) {
+        return;
+    }
+    int lock_fd = open(lock_p, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lock_fd < 0) {
+        return;
+    }
+    int lrc;
+    do {
+        lrc = flock(lock_fd, LOCK_EX);
+    } while (lrc != 0 && errno == EINTR);
+    if (lrc != 0) {
+        close(lock_fd);
+        return;
+    }
+
+    char *raw = NULL;
+    size_t raw_len = 0;
+    int read_ok = 1;
+    int rfd = open(path, O_RDONLY | O_CLOEXEC);
+    if (rfd >= 0) {
+        size_t cap = 4096;
+        raw = (char *)malloc(cap);
+        if (raw == NULL) {
+            read_ok = 0;
+        } else {
+            for (;;) {
+                if (raw_len + 4096 > cap) {
+                    if (cap >= 16 * 1024 * 1024) { read_ok = 0; break; }
+                    size_t ncap = cap * 2;
+                    char *nr = (char *)realloc(raw, ncap);
+                    if (nr == NULL) { read_ok = 0; break; }
+                    raw = nr;
+                    cap = ncap;
+                }
+                ssize_t n = read(rfd, raw + raw_len, cap - raw_len);
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    read_ok = 0;
+                    break;
+                }
+                if (n == 0) break;
+                raw_len += (size_t)n;
+            }
+        }
+        close(rfd);
+    } else if (errno != ENOENT) {
+        read_ok = 0;
+    }
+
+    size_t row_cap = 64;
+    size_t row_cnt = 0;
+    bc_frec_row_t *rows = (bc_frec_row_t *)malloc(row_cap * sizeof(bc_frec_row_t));
+    if (rows == NULL) {
+        read_ok = 0;
+    }
+
+    int found = 0;
+    size_t pos = 0;
+    while (read_ok && pos < raw_len) {
+        size_t start = pos;
+        while (pos < raw_len && raw[pos] != '\n') pos++;
+        size_t end = pos;
+        if (pos < raw_len && raw[pos] == '\n') pos++;
+        if (end > start && raw[end - 1] == '\r') end--;
+        if (end == start) continue;
+
+        const char *line = raw + start;
+        size_t llen = end - start;
+        const char *t1 = (const char *)memchr(line, '\t', llen);
+        if (t1 == NULL) { read_ok = 0; break; }
+        size_t klen = (size_t)(t1 - line);
+        if (klen == 0) { read_ok = 0; break; }
+        const char *rest1 = t1 + 1;
+        size_t rlen1 = llen - klen - 1;
+        const char *t2 = (const char *)memchr(rest1, '\t', rlen1);
+        if (t2 == NULL) { read_ok = 0; break; }
+        size_t clen = (size_t)(t2 - rest1);
+        const char *rest2 = t2 + 1;
+        size_t tlen = rlen1 - clen - 1;
+        if (memchr(rest2, '\t', tlen) != NULL) { read_ok = 0; break; }
+
+        uint64_t cnt = 0, ts = 0;
+        if (bc_parse_u64_strict(rest1, clen, &cnt) != 0 || cnt == 0 ||
+            bc_parse_u64_strict(rest2, tlen, &ts) != 0) {
+            read_ok = 0;
+            break;
+        }
+        for (size_t j = 0; j < row_cnt; j++) {
+            if (rows[j].id_len == klen && memcmp(rows[j].id, line, klen) == 0) {
+                read_ok = 0;
+                break;
+            }
+        }
+        if (!read_ok) break;
+        if (klen == id_len && memcmp(line, id, klen) == 0) {
+            if (cnt < 1000000ULL) cnt++;
+            if (now_ts > ts) ts = now_ts;
+            found = 1;
+        }
+        if (row_cnt == row_cap) {
+            size_t ncap = row_cap * 2;
+            bc_frec_row_t *nr = (bc_frec_row_t *)realloc(rows, ncap * sizeof(bc_frec_row_t));
+            if (nr == NULL) { read_ok = 0; break; }
+            rows = nr;
+            row_cap = ncap;
+        }
+        rows[row_cnt++] = (bc_frec_row_t){ line, klen, cnt, ts };
+    }
+
+    if (read_ok && !found) {
+        if (row_cnt == row_cap) {
+            size_t ncap = row_cap * 2;
+            bc_frec_row_t *nr = (bc_frec_row_t *)realloc(rows, ncap * sizeof(bc_frec_row_t));
+            if (nr == NULL) {
+                read_ok = 0;
+            } else {
+                rows = nr;
+                row_cap = ncap;
+            }
+        }
+        if (read_ok) {
+            rows[row_cnt++] = (bc_frec_row_t){ id, id_len, 1ULL, now_ts };
+        }
+    }
+
+    bc_blob_t out = { NULL, 0, 0 };
+    if (read_ok) {
+        for (size_t i = 0; i < row_cnt; i++) {
+            char tail[64];
+            int tlen = snprintf(tail, sizeof(tail), "\t%llu\t%llu\n",
+                                (unsigned long long)rows[i].count,
+                                (unsigned long long)rows[i].last_ts);
+            if (tlen <= 0 || (size_t)tlen >= sizeof(tail) ||
+                bc_blob_reserve(&out, rows[i].id_len + (size_t)tlen) != 0) {
+                read_ok = 0;
+                break;
+            }
+            memcpy(out.data + out.len, rows[i].id, rows[i].id_len);
+            out.len += rows[i].id_len;
+            memcpy(out.data + out.len, tail, (size_t)tlen);
+            out.len += (size_t)tlen;
+        }
+    }
+
+    if (read_ok) {
+        char tmp_p[4096];
+        int wfd = -1;
+        pid_t pid = getpid();
+        uint64_t seq = atomic_fetch_add(&g_frec_seq, 1ULL) + 1ULL;
+        for (int attempt = 0; attempt < 64; attempt++) {
+            if (snprintf(tmp_p, sizeof(tmp_p), "%s.tmp.%d.%llu.%d", path, (int)pid, (unsigned long long)seq, attempt) >= (int)sizeof(tmp_p)) {
+                break;
+            }
+            wfd = open(tmp_p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (wfd >= 0) break;
+            if (errno != EEXIST) break;
+        }
+        if (wfd >= 0) {
+            int ok = 1;
+            size_t off = 0;
+            while (off < out.len) {
+                ssize_t w = write(wfd, out.data + off, out.len - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    ok = 0;
+                    break;
+                }
+                if (w == 0) { ok = 0; break; }
+                off += (size_t)w;
+            }
+            if (ok) {
+                int src;
+                do {
+                    src = fsync(wfd);
+                } while (src != 0 && errno == EINTR);
+                if (src != 0) ok = 0;
+            }
+            if (close(wfd) != 0) ok = 0;
+            if (!ok || rename(tmp_p, path) != 0) {
+                unlink(tmp_p);
+            } else {
+                uint64_t stamp = bc_stat_stamp(path);
+                pthread_mutex_lock(&g_apps_mu);
+                g_own_frec_stamp = stamp;
+                g_last_frec_stamp = stamp;
+                pthread_mutex_unlock(&g_apps_mu);
+            }
+        }
+    }
+
+    free(out.data);
+    free(rows);
+    free(raw);
+    do {
+        lrc = flock(lock_fd, LOCK_UN);
+    } while (lrc != 0 && errno == EINTR);
+    close(lock_fd);
+}
+
+void bc_ui_record_frecency_async(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *id_ptr,
+    size_t id_len,
+    uint64_t now_ts
+) {
+    if (path_ptr == NULL || path_len == 0 || path_len >= 3900 ||
+        id_ptr == NULL || id_len == 0 || id_len >= 4000) {
+        return;
+    }
+    for (size_t i = 0; i < path_len; i++) {
+        if (path_ptr[i] == 0) return;
+    }
+    for (size_t i = 0; i < id_len; i++) {
+        uint8_t c = id_ptr[i];
+        if (c == 0 || c == '\t' || c == '\n' || c == '\r') return;
+    }
+    char *path_copy = (char *)malloc(path_len + 1);
+    char *id_copy = (char *)malloc(id_len + 1);
+    if (path_copy == NULL || id_copy == NULL) {
+        free(path_copy);
+        free(id_copy);
+        return;
+    }
+    memcpy(path_copy, path_ptr, path_len);
+    path_copy[path_len] = '\0';
+    memcpy(id_copy, id_ptr, id_len);
+    id_copy[id_len] = '\0';
+
+    pthread_mutex_lock(&g_frec_mu);
+    if (g_frec_queue == nil) {
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        g_frec_queue = dispatch_queue_create("com.bloodcast.frecency", attr);
+    }
+    if (g_frec_group == nil) {
+        g_frec_group = dispatch_group_create();
+    }
+    dispatch_queue_t q = g_frec_queue;
+    dispatch_group_t grp = g_frec_group;
+    pthread_mutex_unlock(&g_frec_mu);
+
+    atomic_fetch_add(&g_frec_pending, 1);
+    dispatch_group_async(grp, q, ^{
+        bc_write_frecency_bg(path_copy, id_copy, id_len, now_ts);
+        free(path_copy);
+        free(id_copy);
+        atomic_fetch_sub(&g_frec_pending, 1);
+    });
+}
+
+uint32_t bc_ui_frecency_pending(void) {
+    int v = atomic_load(&g_frec_pending);
+    return v > 0 ? (uint32_t)v : 0u;
+}
+
+static void bc_run_apps_check_bg(const char *home, const char *frec_path) {
+    uint64_t apps_h = 14695981039346656037ULL;
+    static const char *DIRS[] = {
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities",
+        "/Applications/Utilities",
+        NULL
+    };
+    for (int i = 0; DIRS[i] != NULL; i++) {
+        uint64_t s = bc_stat_stamp(DIRS[i]);
+        apps_h = bc_fnv1a_mix(apps_h, &s, sizeof(s));
+    }
+    if (home != NULL && home[0] != '\0') {
+        char user_apps[4096];
+        if (snprintf(user_apps, sizeof(user_apps), "%s/Applications", home) < (int)sizeof(user_apps)) {
+            uint64_t s = bc_stat_stamp(user_apps);
+            apps_h = bc_fnv1a_mix(apps_h, &s, sizeof(s));
+        }
+    }
+    uint64_t frec_s = (frec_path != NULL && frec_path[0] != '\0') ? bc_stat_stamp(frec_path) : 0ULL;
+
+    int changed = 0;
+    pthread_mutex_lock(&g_apps_mu);
+    if (!g_apps_stamp_init) {
+        g_last_apps_stamp = apps_h;
+        g_last_frec_stamp = frec_s;
+        g_apps_stamp_init = 1;
+    } else {
+        int apps_changed = (apps_h != g_last_apps_stamp);
+        int frec_changed = (atomic_load(&g_frec_pending) == 0 &&
+                            frec_s != g_last_frec_stamp &&
+                            frec_s != g_own_frec_stamp);
+        g_last_apps_stamp = apps_h;
+        g_last_frec_stamp = frec_s;
+        changed = (apps_changed || frec_changed) ? 1 : 0;
+    }
+    g_apps_checking = 0;
+    pthread_mutex_unlock(&g_apps_mu);
+
+    if (changed && !atomic_load(&g_should_stop)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!atomic_load(&g_should_stop)) {
+                g_apps_refresh_flag = 1;
+                bc_wake_if_deferred_ready();
+            }
+        });
+    }
+}
+
+void bc_ui_apps_check_start(
+    const uint8_t *home_ptr,
+    size_t home_len,
+    const uint8_t *frec_ptr,
+    size_t frec_len
+) {
+    if (atomic_load(&g_should_stop)) {
+        return;
+    }
+    pthread_mutex_lock(&g_apps_mu);
+    if (g_apps_checking) {
+        pthread_mutex_unlock(&g_apps_mu);
+        return;
+    }
+    g_apps_checking = 1;
+    pthread_mutex_unlock(&g_apps_mu);
+
+    pthread_mutex_lock(&g_files_mu);
+    if (g_files_group == nil) {
+        g_files_group = dispatch_group_create();
+    }
+    dispatch_group_t grp = g_files_group;
+    pthread_mutex_unlock(&g_files_mu);
+
+    char *home_copy = NULL;
+    if (home_ptr != NULL && home_len > 0 && home_len < 3900) {
+        home_copy = (char *)malloc(home_len + 1);
+        if (home_copy != NULL) {
+            memcpy(home_copy, home_ptr, home_len);
+            home_copy[home_len] = '\0';
+        }
+    }
+    char *frec_copy = NULL;
+    if (frec_ptr != NULL && frec_len > 0 && frec_len < 3900) {
+        frec_copy = (char *)malloc(frec_len + 1);
+        if (frec_copy != NULL) {
+            memcpy(frec_copy, frec_ptr, frec_len);
+            frec_copy[frec_len] = '\0';
+        }
+    }
+
+    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (!atomic_load(&g_should_stop)) {
+            bc_run_apps_check_bg(home_copy, frec_copy);
+        } else {
+            pthread_mutex_lock(&g_apps_mu);
+            g_apps_checking = 0;
+            pthread_mutex_unlock(&g_apps_mu);
+        }
+        free(home_copy);
+        free(frec_copy);
+    });
+}
+
 void bc_ui_shutdown(void) {
     atomic_store(&g_should_stop, 1);
-    if (g_ql_task != nil && g_ql_task.isRunning) {
+    if (g_ql_queue != nil) {
+        dispatch_sync(g_ql_queue, ^{
+            if (g_ql_task != nil && g_ql_task.isRunning) {
+                [g_ql_task terminate];
+            }
+            g_ql_task = nil;
+        });
+    } else if (g_ql_task != nil && g_ql_task.isRunning) {
         [g_ql_task terminate];
+        g_ql_task = nil;
     }
-    g_ql_task = nil;
     if (g_hotkey_ref != NULL) {
         UnregisterEventHotKey(g_hotkey_ref);
         g_hotkey_ref = NULL;
@@ -2834,6 +3619,12 @@ void bc_ui_shutdown(void) {
     if (grp != nil) {
         dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
     }
+    pthread_mutex_lock(&g_frec_mu);
+    dispatch_group_t fgrp = g_frec_group;
+    pthread_mutex_unlock(&g_frec_mu);
+    if (fgrp != nil) {
+        dispatch_group_wait(fgrp, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+    }
     pthread_mutex_lock(&g_files_mu);
     free(g_files_blob);
     g_files_blob = NULL;
@@ -2842,5 +3633,18 @@ void bc_ui_shutdown(void) {
     g_recent_blob = NULL;
     g_recent_blob_len = 0;
     pthread_mutex_unlock(&g_files_mu);
+    pthread_mutex_lock(&g_apps_mu);
+    g_apps_stamp_init = 0;
+    g_last_apps_stamp = 0;
+    g_last_frec_stamp = 0;
+    g_own_frec_stamp = 0;
+    pthread_mutex_unlock(&g_apps_mu);
+    g_launch_gen = 0;
+    g_ev_head = 0;
+    g_ev_tail = 0;
+    g_ev_count = 0;
+    g_files_ready_flag = 0;
+    g_recent_ready_flag = 0;
+    g_apps_refresh_flag = 0;
     g_initialized = 0;
 }

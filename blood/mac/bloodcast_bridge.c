@@ -35,6 +35,9 @@ typedef uint64_t (*fn_files_len_t)(void);
 typedef uint64_t (*fn_files_copy_t)(uint8_t *, size_t);
 typedef void (*fn_recent_start_t)(const uint8_t *, size_t);
 typedef uint64_t (*fn_recent_copy_t)(uint8_t *, size_t);
+typedef void (*fn_record_frecency_async_t)(const uint8_t *, size_t, const uint8_t *, size_t, uint64_t);
+typedef uint32_t (*fn_frecency_pending_t)(void);
+typedef void (*fn_apps_check_start_t)(const uint8_t *, size_t, const uint8_t *, size_t);
 typedef void (*fn_shutdown_t)(void);
 
 static void *g_ui_handle = NULL;
@@ -63,6 +66,9 @@ static fn_files_len_t p_files_len = NULL;
 static fn_files_copy_t p_files_copy = NULL;
 static fn_recent_start_t p_recent_start = NULL;
 static fn_recent_copy_t p_recent_copy = NULL;
+static fn_record_frecency_async_t p_record_frecency_async = NULL;
+static fn_frecency_pending_t p_frecency_pending = NULL;
+static fn_apps_check_start_t p_apps_check_start = NULL;
 static fn_shutdown_t p_shutdown = NULL;
 
 static void bc_reset_ui_syms(void) {
@@ -91,6 +97,9 @@ static void bc_reset_ui_syms(void) {
     p_files_copy = NULL;
     p_recent_start = NULL;
     p_recent_copy = NULL;
+    p_record_frecency_async = NULL;
+    p_frecency_pending = NULL;
+    p_apps_check_start = NULL;
     p_shutdown = NULL;
 }
 
@@ -154,13 +163,17 @@ static int bc_load_ui_lib(void) {
     p_files_copy = (fn_files_copy_t)dlsym(g_ui_handle, "bc_ui_files_copy");
     p_recent_start = (fn_recent_start_t)dlsym(g_ui_handle, "bc_ui_recent_start");
     p_recent_copy = (fn_recent_copy_t)dlsym(g_ui_handle, "bc_ui_recent_copy");
+    p_record_frecency_async = (fn_record_frecency_async_t)dlsym(g_ui_handle, "bc_ui_record_frecency_async");
+    p_frecency_pending = (fn_frecency_pending_t)dlsym(g_ui_handle, "bc_ui_frecency_pending");
+    p_apps_check_start = (fn_apps_check_start_t)dlsym(g_ui_handle, "bc_ui_apps_check_start");
     p_shutdown = (fn_shutdown_t)dlsym(g_ui_handle, "bc_ui_shutdown");
     if (!p_apply_config || !p_set_walk_config || !p_watch_config || !p_config_stamp ||
         !p_init || !p_wait || !p_clear || !p_push || !p_render || !p_hide ||
         !p_set_query || !p_open || !p_open_path || !p_open_url || !p_run_shell ||
         !p_open_text || !p_reveal || !p_quicklook || !p_copy || !p_cmd ||
         !p_files_start || !p_files_len || !p_files_copy || !p_recent_start ||
-        !p_recent_copy || !p_shutdown) {
+        !p_recent_copy || !p_record_frecency_async || !p_frecency_pending ||
+        !p_apps_check_start || !p_shutdown) {
         fprintf(stderr, "bloodcast: libbloodcast_ui.dylib missing required symbols\n");
         bc_reset_ui_syms();
         dlclose(g_ui_handle);
@@ -324,6 +337,34 @@ void bc_ui_recent_start(const uint8_t *home_ptr, size_t home_len) {
 uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap) {
     if (!p_recent_copy) return 0;
     return p_recent_copy(buf_ptr, buf_cap);
+}
+
+void bc_ui_record_frecency_async(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *id_ptr,
+    size_t id_len,
+    uint64_t now_ts
+) {
+    if (p_record_frecency_async) {
+        p_record_frecency_async(path_ptr, path_len, id_ptr, id_len, now_ts);
+    }
+}
+
+uint32_t bc_ui_frecency_pending(void) {
+    if (!p_frecency_pending) return 0;
+    return p_frecency_pending();
+}
+
+void bc_ui_apps_check_start(
+    const uint8_t *home_ptr,
+    size_t home_len,
+    const uint8_t *frec_ptr,
+    size_t frec_len
+) {
+    if (p_apps_check_start) {
+        p_apps_check_start(home_ptr, home_len, frec_ptr, frec_len);
+    }
 }
 
 void bc_ui_shutdown(void) {
