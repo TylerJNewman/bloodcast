@@ -16,6 +16,7 @@ if [[ ! -x "$BLOOD_BIN" ]]; then
 fi
 
 cd "$ROOT_DIR/blood"
+"$BLOOD_BIN" pkg fetch --offline >/dev/null 2>&1 || "$BLOOD_BIN" pkg fetch
 "$BLOOD_BIN" check
 "$BLOOD_BIN" test
 "$BLOOD_BIN" build --release --opt=s --lto=full -o "$ROOT_DIR/blood/bloodcast"
