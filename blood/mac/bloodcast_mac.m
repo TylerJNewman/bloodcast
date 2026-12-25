@@ -39,6 +39,7 @@ static volatile uint32_t g_pending_event = BC_EV_QUIT;
 static volatile int g_has_pending_event = 0;
 static volatile uint32_t g_pending_row = 0;
 static volatile int g_files_ready_flag = 0;
+static volatile int g_recent_ready_flag = 0;
 static atomic_int g_should_stop = 0;
 static int g_initialized = 0;
 static pid_t g_prev_pid = 0;
@@ -50,6 +51,11 @@ static size_t g_files_blob_len = 0;
 static int g_files_scanning = 0;
 static int g_files_rescan_queued = 0;
 static char g_files_home[4096];
+static uint8_t *g_recent_blob = NULL;
+static size_t g_recent_blob_len = 0;
+static int g_recent_scanning = 0;
+static int g_recent_rescan_queued = 0;
+static char g_recent_home[4096];
 
 static EventHandlerRef g_event_handler = NULL;
 static EventHotKeyRef g_hotkey_ref = NULL;
@@ -911,7 +917,7 @@ int32_t bc_ui_wait_event(
     if (atomic_load(&g_should_stop)) {
         return 0;
     }
-    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag) {
+    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag && !g_recent_ready_flag) {
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
                                              untilDate:[NSDate distantFuture]
@@ -931,6 +937,10 @@ int32_t bc_ui_wait_event(
             out_ev->kind = g_pending_event;
             out_ev->row_index = g_pending_row;
             g_has_pending_event = 0;
+        } else if (g_recent_ready_flag) {
+            out_ev->kind = BC_EV_RECENT_READY;
+            out_ev->row_index = 0;
+            g_recent_ready_flag = 0;
         } else {
             out_ev->kind = BC_EV_FILES_READY;
             out_ev->row_index = 0;
@@ -1747,7 +1757,7 @@ static int bc_buf_push_rec(uint8_t *buf, size_t *pos, size_t cap, uint32_t paren
     return 0;
 }
 
-uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap) {
+static uint64_t bc_scan_recent_dirs(const char *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap) {
     if (home_ptr == NULL || home_len == 0 || home_len >= 4000 || buf_ptr == NULL || buf_cap < 128) {
         return 0;
     }
@@ -1775,7 +1785,7 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
 
     static const char *SUBS[] = { "Downloads", "Desktop", NULL };
     const uint32_t MAX_PER_DIR = 900;
-    for (int s = 0; SUBS[s] != NULL; s++) {
+    for (int s = 0; SUBS[s] != NULL && !atomic_load(&g_should_stop); s++) {
         size_t dir_cap = (s == 0) ? (buf_cap / 2) : buf_cap;
         int dfd = openat(home_fd, SUBS[s], O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
         if (dfd < 0) continue;
@@ -1792,7 +1802,7 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
         count++;
         uint32_t dir_added = 0;
         struct dirent *de;
-        while ((de = readdir(dir)) != NULL && dir_added < MAX_PER_DIR) {
+        while ((de = readdir(dir)) != NULL && dir_added < MAX_PER_DIR && !atomic_load(&g_should_stop)) {
             const char *nm = de->d_name;
             size_t nlen = de->d_namlen;
             if (nlen == 0 || nm[0] == '.' || nlen > 1024) continue;
@@ -1824,8 +1834,107 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
         closedir(dir);
     }
     close(home_fd);
+    if (atomic_load(&g_should_stop)) {
+        return 0;
+    }
     memcpy(buf_ptr, &count, 4);
     return (uint64_t)pos;
+}
+
+static void bc_run_recent_snap(const char *home) {
+    const size_t CAP = 262144;
+    uint8_t *buf = (uint8_t *)malloc(CAP);
+    if (buf == NULL) {
+        return;
+    }
+    uint64_t got = bc_scan_recent_dirs(home, strlen(home), buf, CAP);
+    if (got < 4 || atomic_load(&g_should_stop)) {
+        free(buf);
+        return;
+    }
+    int published = 0;
+    pthread_mutex_lock(&g_files_mu);
+    if (!atomic_load(&g_should_stop)) {
+        free(g_recent_blob);
+        g_recent_blob = buf;
+        g_recent_blob_len = (size_t)got;
+        published = 1;
+    }
+    pthread_mutex_unlock(&g_files_mu);
+    if (!published) {
+        free(buf);
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!atomic_load(&g_should_stop)) {
+            g_recent_ready_flag = 1;
+            bc_wake_app();
+        }
+    });
+}
+
+void bc_ui_recent_start(const uint8_t *home_ptr, size_t home_len) {
+    if (home_ptr == NULL || home_len == 0 || home_len >= sizeof(g_recent_home) || atomic_load(&g_should_stop)) {
+        return;
+    }
+    pthread_mutex_lock(&g_files_mu);
+    if (g_files_group == nil) {
+        g_files_group = dispatch_group_create();
+    }
+    memcpy(g_recent_home, home_ptr, home_len);
+    g_recent_home[home_len] = '\0';
+    if (g_recent_scanning) {
+        g_recent_rescan_queued = 1;
+        pthread_mutex_unlock(&g_files_mu);
+        return;
+    }
+    g_recent_scanning = 1;
+    g_recent_rescan_queued = 0;
+    dispatch_group_t grp = g_files_group;
+    pthread_mutex_unlock(&g_files_mu);
+
+    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        for (;;) {
+            if (atomic_load(&g_should_stop)) {
+                pthread_mutex_lock(&g_files_mu);
+                g_recent_scanning = 0;
+                pthread_mutex_unlock(&g_files_mu);
+                break;
+            }
+            char local_home[4096];
+            pthread_mutex_lock(&g_files_mu);
+            memcpy(local_home, g_recent_home, sizeof(local_home));
+            g_recent_rescan_queued = 0;
+            pthread_mutex_unlock(&g_files_mu);
+
+            bc_run_recent_snap(local_home);
+
+            pthread_mutex_lock(&g_files_mu);
+            if (!g_recent_rescan_queued || atomic_load(&g_should_stop)) {
+                g_recent_scanning = 0;
+                pthread_mutex_unlock(&g_files_mu);
+                break;
+            }
+            pthread_mutex_unlock(&g_files_mu);
+        }
+    });
+}
+
+uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap) {
+    if (buf_ptr == NULL || buf_cap == 0) {
+        return 0;
+    }
+    pthread_mutex_lock(&g_files_mu);
+    uint64_t copied = 0;
+    if (g_recent_blob != NULL && g_recent_blob_len > 0 && buf_cap >= g_recent_blob_len) {
+        memcpy(buf_ptr, g_recent_blob, g_recent_blob_len);
+        copied = (uint64_t)g_recent_blob_len;
+        free(g_recent_blob);
+        g_recent_blob = NULL;
+        g_recent_blob_len = 0;
+    }
+    pthread_mutex_unlock(&g_files_mu);
+    return copied;
 }
 
 void bc_ui_shutdown(void) {
@@ -1860,6 +1969,9 @@ void bc_ui_shutdown(void) {
     free(g_files_blob);
     g_files_blob = NULL;
     g_files_blob_len = 0;
+    free(g_recent_blob);
+    g_recent_blob = NULL;
+    g_recent_blob_len = 0;
     pthread_mutex_unlock(&g_files_mu);
     g_initialized = 0;
 }

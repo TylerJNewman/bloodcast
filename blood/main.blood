@@ -147,7 +147,8 @@ extern service MacUI {
     fn files_start(home: [u8]) = "bc_ui_files_start";
     fn files_len() -> u64 = "bc_ui_files_len";
     fn files_copy(mut buf: [u8]) -> u64 = "bc_ui_files_copy";
-    fn recent_snap(home: [u8], mut buf: [u8]) -> u64 = "bc_ui_recent_snap";
+    fn recent_start(home: [u8]) = "bc_ui_recent_start";
+    fn recent_copy(mut buf: [u8]) -> u64 = "bc_ui_recent_copy";
     fn shutdown() = "bc_ui_shutdown";
 }
 
@@ -3995,15 +3996,12 @@ priv fn ingest_file_snapshot() -> Option<FileIndex> needs { MacUI } {
     .Some(parse_file_index_blob(buf.view_of()[0u64..got]))
 }
 
-priv fn refresh_recent_index(home: str, mut rbuf: Vec<u8>) -> FileIndex needs { MacUI } {
-    if home.is_empty() {
-        return empty_file_index()
-    }
-    let got = MacUI.recent_snap(home, mut rbuf.view_of_mut())
+priv fn ingest_recent_snapshot(mut rbuf: Vec<u8>) -> Option<FileIndex> needs { MacUI } {
+    let got = MacUI.recent_copy(mut rbuf.view_of_mut())
     if got < 4u64 {
-        return empty_file_index()
+        return .None
     }
-    parse_file_index_blob(rbuf.view_of()[0u64..got])
+    .Some(parse_file_index_blob(rbuf.view_of()[0u64..got]))
 }
 
 priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
@@ -4024,6 +4022,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let index = load_live_index(home, boosts)
     let cache_path = default_files_cache_path(home)
     let file_index = load_file_index_cache(cache_path)
+    let recent_index = empty_file_index()
     let recent_buf = Vec.filled<u8>(262144u64, 0u8)
     let last_refresh_ts = now_ts
     let last_files_ts = now_ts
@@ -4033,7 +4032,6 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
         std.sys.Stdio.eprintln("bloodcast: failed to initialize macOS UI (status=${init_rc})")
         return 1u8
     }
-    let recent_index = refresh_recent_index(home, mut recent_buf)
     if !home.is_empty() {
         MacUI.files_start(home)
     }
@@ -4065,6 +4063,13 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
                 }
             }
+        } else if ev.kind == 10u32 {
+            if ingest_recent_snapshot(mut recent_buf) is .Some(ri_new) {
+                recent_index = ri_new
+                if qstr.starts_with(">") {
+                    render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
+                }
+            }
         } else if ev.kind == 3u32 || ev.kind == 4u32 {
             let cur_ts = wall_secs()
             if ev.kind == 3u32 || cur_ts >= last_refresh_ts + 30u64 {
@@ -4074,10 +4079,12 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     last_refresh_ts = cur_ts
                 }
             }
-            recent_index = refresh_recent_index(home, mut recent_buf)
-            if !home.is_empty() && (ev.kind == 3u32 || cur_ts >= last_files_ts + 300u64) {
-                MacUI.files_start(home)
-                last_files_ts = cur_ts
+            if !home.is_empty() {
+                MacUI.recent_start(home)
+                if ev.kind == 3u32 || cur_ts >= last_files_ts + 300u64 {
+                    MacUI.files_start(home)
+                    last_files_ts = cur_ts
+                }
             }
             render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)
         } else if ev.kind == 1u32 {

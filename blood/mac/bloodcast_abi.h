@@ -15,6 +15,7 @@ enum {
     BC_EV_TAB = 7,
     BC_EV_FILES_READY = 8,
     BC_EV_QUICKLOOK = 9,
+    BC_EV_RECENT_READY = 10,
 };
 
 typedef struct {
@@ -51,7 +52,8 @@ int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len);
 void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len);
 uint64_t bc_ui_files_len(void);
 uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap);
-uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap);
+void bc_ui_recent_start(const uint8_t *home_ptr, size_t home_len);
+uint64_t bc_ui_recent_copy(uint8_t *buf_ptr, size_t buf_cap);
 void bc_ui_shutdown(void);
 
 #endif
