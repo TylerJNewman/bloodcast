@@ -351,11 +351,20 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         assert (try pbuf.to_str())? == "/home/u/Documents/Archive/invoice-old.pdf"
 
         let cache_p = "/home/u/.local/state/bloodcast/files.bin"
-        save_file_index_cache(cache_p, blob.view_of())
+        std.sys.Fs.make_dir_all("/home/u/.local/state/bloodcast")?
+        let cbuf = std.bytes.Bytes.with_capacity(blob.len() + 8u64)
+        cbuf.push_str("BCFI")
+        cbuf.push_byte(1u8)
+        cbuf.push_byte(0u8)
+        cbuf.push_byte(0u8)
+        cbuf.push_byte(0u8)
+        cbuf.push_bytes(blob.view_of())
+        std.sys.Fs.write(cache_p, std.bytes.Bytes.into_vec(move cbuf))?
         let fi_cached = load_file_index_cache(cache_p)
         assert fi_cached.name_start.len() == 6u64
         std.sys.Fs.write("/home/u/.local/state/bloodcast/bad.bin", std.bytes.of_str("BADHEADER1234"))?
         assert load_file_index_cache("/home/u/.local/state/bloodcast/bad.bin").name_start.len() == 0u64
+        assert parse_file_index_blob(blob.view_of()[0u64..blob.len() - 3u64]).name_start.len() == 0u64
 
         let rblob = std.bytes.Bytes.with_capacity(256u64)
         push_u32_le_test(mut rblob, 3u32)
@@ -402,6 +411,12 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         query_file_index(fi, recent_fi, boosts, "> lphl", 8u64, mut m, mut rows)
         assert rows.len() == 1u64
         assert rows[0].target == "/home/u/Downloads/Low-Poly Head Likeness.md"
+
+        query_file_index(fi, recent_fi, boosts, "> /", 8u64, mut m, mut rows)
+        assert rows.len() == 0u64
+
+        query_path_dir("", boosts, "~/", 8u64, mut m, mut rows)
+        assert rows.len() == 0u64
 
         assert is_path_query("~")
         assert is_path_query("~/Downloads")

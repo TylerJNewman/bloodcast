@@ -167,6 +167,7 @@ pub struct FileIndex {
 @derive(Copy)
 priv struct FileCand {
     score: i64,
+    mtime: u64,
     idx: u32,
     depth: u8,
     name_len: u16,
@@ -2989,7 +2990,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         return empty_file_index()
     }
     let count = read_u32_le(blob, 0u64).to_u64()
-    if count == 0u64 || count > 200000u64 {
+    if count == 0u64 || count > 200000u64 || blob.len < 4u64 + count * 16u64 {
         return empty_file_index()
     }
     let names_b = std.bytes.Bytes.with_capacity(blob.len)
@@ -3007,7 +3008,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
     let i: u64 = 0u64
     while i < count {
         if pos + 16u64 > blob.len {
-            break
+            return empty_file_index()
         }
         let par = read_u32_le(blob, pos)
         let dep = blob[pos + 4u64]
@@ -3016,16 +3017,25 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         let mt = read_u64_le(blob, pos + 8u64)
         pos += 16u64
         let nlen_u64 = nlen.to_u64()
-        if pos + nlen_u64 > blob.len {
-            break
+        if nlen_u64 == 0u64 || pos + nlen_u64 > blob.len {
+            return empty_file_index()
+        }
+        if par != 0xFFFFFFFFu32 && par.to_u64() >= i {
+            return empty_file_index()
+        }
+        let nslice = blob[pos..pos + nlen_u64]
+        if has_control_bytes(nslice) {
+            return empty_file_index()
+        }
+        if par == 0xFFFFFFFFu32 && nslice[0] != 47u8 {
+            return empty_file_index()
         }
         let ns = names_b.len().to_u32()
-        let nslice = blob[pos..pos + nlen_u64]
         names_b.push_bytes(nslice)
         pos += nlen_u64
 
         let emask = compute_entry_mask_bytes(nslice)
-        let pmask = if par != 0xFFFFFFFFu32 && par.to_u64() < i {
+        let pmask = if par != 0xFFFFFFFFu32 {
             path_masks[par.to_u64()] | emask
         } else {
             emask
@@ -3119,6 +3129,9 @@ pub fn reconstruct_file_path(fi: FileIndex, idx: u32, mut out: std.bytes.Bytes) 
 priv fn file_cand_better(a: FileCand, b: FileCand) -> bool {
     if a.score != b.score {
         return a.score > b.score
+    }
+    if a.mtime != b.mtime {
+        return a.mtime > b.mtime
     }
     if a.depth != b.depth {
         return a.depth < b.depth
@@ -3268,40 +3281,86 @@ pub fn format_tab_path(home: str, path: str) -> str {
     (try out.into_str()).ok() ?? path.clone()
 }
 
+priv fn ends_with_ci_bytes(hay: [u8], suf: [u8]) -> bool {
+    if hay.len <= suf.len {
+        return false
+    }
+    let off = hay.len - suf.len
+    let i: u64 = 0u64
+    while i < suf.len {
+        if to_lower_ascii(hay[off + i]) != suf[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_pkg_bundle_name(name: [u8]) -> bool {
+    ends_with_ci_bytes(name, ".app")
+        || ends_with_ci_bytes(name, ".framework")
+        || ends_with_ci_bytes(name, ".bundle")
+        || ends_with_ci_bytes(name, ".plugin")
+        || ends_with_ci_bytes(name, ".kext")
+        || ends_with_ci_bytes(name, ".xcodeproj")
+        || ends_with_ci_bytes(name, ".xcworkspace")
+        || ends_with_ci_bytes(name, ".xcassets")
+        || ends_with_ci_bytes(name, ".playground")
+        || ends_with_ci_bytes(name, ".photoslibrary")
+        || ends_with_ci_bytes(name, ".musiclibrary")
+        || ends_with_ci_bytes(name, ".tvlibrary")
+        || ends_with_ci_bytes(name, ".lproj")
+        || ends_with_ci_bytes(name, ".noindex")
+        || ends_with_ci_bytes(name, ".pkg")
+        || ends_with_ci_bytes(name, ".rtfd")
+        || ends_with_ci_bytes(name, ".pages")
+        || ends_with_ci_bytes(name, ".numbers")
+        || ends_with_ci_bytes(name, ".key")
+        || ends_with_ci_bytes(name, ".appex")
+        || ends_with_ci_bytes(name, ".xpc")
+}
+
+priv fn lookup_indexed_kind(fi: FileIndex, path: str, mut path_buf: std.bytes.Bytes) -> Option<u8> {
+    let pb: [u8] = path
+    let leaf = leaf_name_of_path(pb)
+    let lm = compute_entry_mask_bytes(leaf)
+    let nv = fi.names.view_of()
+    let n = fi.name_start.len()
+    let i: u64 = 0u64
+    while i < n {
+        if fi.parent[i] != 0xFFFFFFFFu32 && fi.name_len[i].to_u64() == leaf.len && fi.masks[i] == lm {
+            let ns = fi.name_start[i].to_u64()
+            if bytes_eq(nv[ns..ns + leaf.len], leaf) {
+                reconstruct_file_path(fi, i.to_u32(), mut path_buf)
+                if bytes_eq(path_buf.view_of(), pb) {
+                    return .Some(if fi.is_dir[i] != 0u8 { 3u8 } else { 2u8 })
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn resolve_frecency_file_kind(fi: FileIndex, recent_fi: FileIndex, path: str, mut path_buf: std.bytes.Bytes) -> u8 {
+    let leaf = leaf_name_of_path(path)
+    if is_pkg_bundle_name(leaf) {
+        return 2u8
+    }
+    if lookup_indexed_kind(recent_fi, path, mut path_buf) is .Some(k) {
+        return k
+    }
+    if lookup_indexed_kind(fi, path, mut path_buf) is .Some(k) {
+        return k
+    }
+    2u8
+}
+
 priv fn default_files_cache_path(home: str) -> str {
     if home.is_empty() {
         return ""
     }
     std.path.join(home, ".local/state/bloodcast/files.bin")
-}
-
-pub fn save_file_index_cache(path: str, blob: [u8]) needs { std.sys.Fs, std.sys.Clock } {
-    if path.is_empty() || blob.len < 4u64 {
-        return
-    }
-    if (try ensure_parent_dir(path)).is_err() {
-        return
-    }
-    let out = std.bytes.Bytes.with_capacity(blob.len + 8u64)
-    out.push_byte(66u8)
-    out.push_byte(67u8)
-    out.push_byte(70u8)
-    out.push_byte(73u8)
-    out.push_byte(1u8)
-    out.push_byte(0u8)
-    out.push_byte(0u8)
-    out.push_byte(0u8)
-    out.push_bytes(blob)
-    let nonce = std.sys.Clock.now()
-    let tmp = match try write_unique_temp(path, out.view_of(), nonce) {
-        .Ok(p) => p,
-        .Err(_) => return,
-    }
-    if (try std.sys.Fs.rename(tmp, path)).is_err() {
-        if (try std.sys.Fs.remove(tmp)).is_err() {
-            return
-        }
-    }
 }
 
 pub fn load_file_index_cache(path: str) -> FileIndex needs { std.sys.Fs } {
@@ -3413,6 +3472,9 @@ priv fn search_one_file_index(
         let dir_spans = Vec.with_capacity<Span>(4u64)
         normalize_query(dir_part, mut dir_norm, mut dir_spans)
         normalize_query(leaf_part, mut norm, mut spans)
+        if dir_spans.is_empty() && spans.is_empty() {
+            return
+        }
         let dqb = dir_norm.view_of()
         let lqb = norm.view_of()
         let d_mask = if !dir_spans.is_empty() { compute_mask(dqb) } else { 0u32 }
@@ -3444,12 +3506,18 @@ priv fn search_one_file_index(
                     continue
                 }
             }
-            reconstruct_file_path(fi, i.to_u32(), mut path_buf)
-            let pbytes = path_buf.view_of()
             let d_sc: i64 = 0
             if !dir_spans.is_empty() {
-                let plen = if pbytes.len > nl + 1u64 { pbytes.len - nl - 1u64 } else { pbytes.len }
-                if score_terms_folded(mut m, dqb, dir_spans, pbytes[0u64..plen]) is .Some(sc) {
+                reconstruct_file_path(fi, i.to_u32(), mut path_buf)
+                let pbytes = path_buf.view_of()
+                let parent_slice = if pbytes.len > nl + 1u64 {
+                    pbytes[0u64..pbytes.len - nl - 1u64]
+                } else if pbytes.len > 0u64 && pbytes[0] == 47u8 {
+                    pbytes[0u64..1u64]
+                } else {
+                    pbytes[0u64..0u64]
+                }
+                if score_terms_folded(mut m, dqb, dir_spans, parent_slice) is .Some(sc) {
                     d_sc = sc
                 } else {
                     i += 1
@@ -3457,7 +3525,7 @@ priv fn search_one_file_index(
                 }
             }
             let total_sc = l_sc + d_sc - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-            insert_file_cand(mut cands, FileCand { score: total_sc, idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
+            insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
             i += 1
         }
     } else {
@@ -3481,7 +3549,7 @@ priv fn search_one_file_index(
                 if score_terms_window(mut m, qb, spans_v, nv, ns, nl) is .Some(sc) {
                     let sb = eval_file_struct_bonus(qb, true, nv[ns..ns + nl], mut init_scratch)
                     let total_sc = sc + sb - fi.depth[i].to_i64() * 6 + (if fi.mtime[i] > 0u64 { 15 } else { 0 })
-                    insert_file_cand(mut cands, FileCand { score: total_sc, idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
+                    insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
                 }
                 i += 1
             }
@@ -3516,7 +3584,7 @@ priv fn search_one_file_index(
                     }
                 }
                 if matched {
-                    insert_file_cand(mut cands, FileCand { score: total_sc, idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
+                    insert_file_cand(mut cands, FileCand { score: total_sc, mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, 24u64)
                 }
                 i += 1
             }
@@ -3571,15 +3639,15 @@ pub fn query_file_index(
         let ki: u64 = 0u64
         while ki < keys.len {
             let k = keys[ki]
-            if k.starts_with("file:") && k.len() > 5u64 {
+            if k.starts_with("file:/") && k.len() > 6u64 {
                 let pstr = k[5u64..k.len()].clone()
                 if (try std.sys.Fs.exists(pstr)).ok() ?? false {
                     let boost = boosts.map.lookup(k) ?? 0
                     let leaf = leaf_name_of_path(pstr)
                     let name_s = std.text.from_utf8_lossy(leaf)
-                    let is_d = (try std.sys.Fs.list(pstr)).is_ok()
+                    let fkind = resolve_frecency_file_kind(fi, recent_fi, pstr, mut path_buf)
                     insert_ui_row(mut out, UiRow {
-                        kind: if is_d { 3u8 } else { 2u8 },
+                        kind: fkind,
                         name: name_s,
                         target: pstr,
                         id: k.clone(),
@@ -3634,7 +3702,68 @@ pub fn query_file_index(
     search_one_file_index(recent_fi, boosts, trimmed, last_slash, limit, mut m, mut path_buf, mut id_scratch, mut init_scratch, mut out)
     search_one_file_index(fi, boosts, trimmed, last_slash, limit, mut m, mut path_buf, mut id_scratch, mut init_scratch, mut out)
 
-    if last_slash == 0xFFFFFFFFFFFFFFFFu64 {
+    if last_slash != 0xFFFFFFFFFFFFFFFFu64 {
+        let dir_norm = std.bytes.Bytes.with_capacity(64u64)
+        let dir_spans = Vec.with_capacity<Span>(4u64)
+        let leaf_norm = std.bytes.Bytes.with_capacity(64u64)
+        let leaf_spans = Vec.with_capacity<Span>(4u64)
+        normalize_query(trimmed[0u64..last_slash], mut dir_norm, mut dir_spans)
+        normalize_query(trimmed[last_slash + 1u64..trimmed.len], mut leaf_norm, mut leaf_spans)
+        if dir_spans.is_empty() && leaf_spans.is_empty() {
+            return
+        }
+        let dqb = dir_norm.view_of()
+        let lqb = leaf_norm.view_of()
+        let l_single = leaf_spans.len() == 1u64
+        let keys = boosts.map.keys_view()
+        let ki: u64 = 0u64
+        while ki < keys.len {
+            let k = keys[ki]
+            if k.starts_with("file:/") && k.len() > 6u64 {
+                let pstr = k[5u64..k.len()].clone()
+                let pb: [u8] = pstr
+                let leaf = leaf_name_of_path(pb)
+                let ok_l = true
+                let l_sc: i64 = 0
+                if !leaf_spans.is_empty() {
+                    if score_terms_folded(mut m, lqb, leaf_spans, leaf) is .Some(sc) {
+                        l_sc = sc + eval_file_struct_bonus(lqb, l_single, leaf, mut init_scratch)
+                    } else {
+                        ok_l = false
+                    }
+                }
+                if ok_l {
+                    let ok_d = true
+                    let d_sc: i64 = 0
+                    if !dir_spans.is_empty() {
+                        let parent_slice = if pb.len > leaf.len + 1u64 {
+                            pb[0u64..pb.len - leaf.len - 1u64]
+                        } else {
+                            pb[0u64..1u64]
+                        }
+                        if score_terms_folded(mut m, dqb, dir_spans, parent_slice) is .Some(sc) {
+                            d_sc = sc
+                        } else {
+                            ok_d = false
+                        }
+                    }
+                    if ok_d && ((try std.sys.Fs.exists(pstr)).ok() ?? false) {
+                        let boost = boosts.map.lookup(k) ?? 0
+                        let fkind = resolve_frecency_file_kind(fi, recent_fi, pstr, mut path_buf)
+                        insert_ui_row(mut out, UiRow {
+                            kind: fkind,
+                            name: std.text.from_utf8_lossy(leaf),
+                            target: pstr,
+                            id: k.clone(),
+                            score: l_sc + d_sc + boost,
+                            entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+                        }, limit)
+                    }
+                }
+            }
+            ki += 1
+        }
+    } else {
         let norm = std.bytes.Bytes.with_capacity(64u64)
         let spans = Vec.with_capacity<Span>(8u64)
         normalize_query(trimmed, mut norm, mut spans)
@@ -3645,11 +3774,12 @@ pub fn query_file_index(
             let ki: u64 = 0u64
             while ki < keys.len {
                 let k = keys[ki]
-                if k.starts_with("file:") && k.len() > 5u64 {
+                if k.starts_with("file:/") && k.len() > 6u64 {
                     let pstr = k[5u64..k.len()].clone()
                     let leaf = leaf_name_of_path(pstr)
                     let matched_sc: Option<i64> = if score_terms_folded(mut m, qb, spans, leaf) is .Some(sc) {
-                        .Some(sc + 80 + eval_file_struct_bonus(qb, single_term, leaf, mut init_scratch))
+                        let leaf_b: i64 = if single_term { 0 } else { 80 }
+                        .Some(sc + leaf_b + eval_file_struct_bonus(qb, single_term, leaf, mut init_scratch))
                     } else if !single_term {
                         score_terms_folded(mut m, qb, spans, pstr)
                     } else {
@@ -3658,9 +3788,9 @@ pub fn query_file_index(
                     if matched_sc is .Some(base_sc) {
                         if (try std.sys.Fs.exists(pstr)).ok() ?? false {
                             let boost = boosts.map.lookup(k) ?? 0
-                            let is_d = (try std.sys.Fs.list(pstr)).is_ok()
+                            let fkind = resolve_frecency_file_kind(fi, recent_fi, pstr, mut path_buf)
                             insert_ui_row(mut out, UiRow {
-                                kind: if is_d { 3u8 } else { 2u8 },
+                                kind: fkind,
                                 name: std.text.from_utf8_lossy(leaf),
                                 target: pstr,
                                 id: k.clone(),
@@ -3691,7 +3821,15 @@ pub fn query_path_dir(
     let expanded = std.bytes.Bytes.with_capacity(raw_q.len() + home.len() + 4u64)
     let qb_raw: [u8] = raw_q
     if qb_raw.len > 0u64 && qb_raw[0] == 126u8 {
-        expanded.push_str(home)
+        let hb: [u8] = home
+        let hlen = hb.len
+        while hlen > 1u64 && hb[hlen - 1u64] == 47u8 {
+            hlen -= 1u64
+        }
+        if hlen == 0u64 {
+            return
+        }
+        expanded.push_bytes(hb[0u64..hlen])
         if qb_raw.len > 1u64 {
             expanded.push_bytes(qb_raw[1u64..qb_raw.len])
         } else {
@@ -3751,7 +3889,7 @@ pub fn query_path_dir(
             i += 1
             continue
         }
-        let is_d = item.kind is std.sys.FileKind.Dir
+        let is_d = (item.kind is std.sys.FileKind.Dir) && !is_pkg_bundle_name(item.name)
         let boost = lookup_boost(boosts, "file", item.name, full, mut id_scratch)
         let sc: i64 = 0
         if spans.is_empty() {
@@ -3844,7 +3982,7 @@ priv fn render_ui_query(
     push_ui_rows(rows)
 }
 
-priv fn ingest_file_snapshot(cache_path: str) -> Option<FileIndex> needs { std.sys.Fs, std.sys.Clock, MacUI } {
+priv fn ingest_file_snapshot() -> Option<FileIndex> needs { MacUI } {
     let flen = MacUI.files_len()
     if flen < 4u64 {
         return .None
@@ -3854,9 +3992,7 @@ priv fn ingest_file_snapshot(cache_path: str) -> Option<FileIndex> needs { std.s
     if got < 4u64 {
         return .None
     }
-    let slice = buf.view_of()[0u64..got]
-    save_file_index_cache(cache_path, slice)
-    .Some(parse_file_index_blob(slice))
+    .Some(parse_file_index_blob(buf.view_of()[0u64..got]))
 }
 
 priv fn refresh_recent_index(home: str, mut rbuf: Vec<u8>) -> FileIndex needs { MacUI } {
@@ -3888,7 +4024,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let index = load_live_index(home, boosts)
     let cache_path = default_files_cache_path(home)
     let file_index = load_file_index_cache(cache_path)
-    let recent_buf = Vec.filled<u8>(131072u64, 0u8)
+    let recent_buf = Vec.filled<u8>(262144u64, 0u8)
     let last_refresh_ts = now_ts
     let last_files_ts = now_ts
 
@@ -3923,7 +4059,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
             ""
         }
         if ev.kind == 8u32 {
-            if ingest_file_snapshot(cache_path) is .Some(fi_new) {
+            if ingest_file_snapshot() is .Some(fi_new) {
                 file_index = fi_new
                 if qstr.starts_with(">") {
                     render_ui_query(home, index, file_index, recent_index, boosts, qstr, mut m, mut scratch, mut top, mut rows)

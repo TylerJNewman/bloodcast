@@ -10,6 +10,7 @@
 #import <math.h>
 #import <pthread.h>
 #import <signal.h>
+#import <stdatomic.h>
 #import <string.h>
 #import <strings.h>
 #import <sys/stat.h>
@@ -38,11 +39,12 @@ static volatile uint32_t g_pending_event = BC_EV_QUIT;
 static volatile int g_has_pending_event = 0;
 static volatile uint32_t g_pending_row = 0;
 static volatile int g_files_ready_flag = 0;
-static volatile int g_should_stop = 0;
+static atomic_int g_should_stop = 0;
 static int g_initialized = 0;
 static pid_t g_prev_pid = 0;
 
 static pthread_mutex_t g_files_mu = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_group_t g_files_group = nil;
 static uint8_t *g_files_blob = NULL;
 static size_t g_files_blob_len = 0;
 static int g_files_scanning = 0;
@@ -209,7 +211,9 @@ static NSImage *bc_icon_for_result(uint8_t kind, NSString *target) {
     NSString *key = nil;
     if (kind == 2 && target.length > 0) {
         NSString *ext = target.pathExtension.lowercaseString;
-        if (ext.length > 0 && ![ext isEqualToString:@"app"] && ![ext isEqualToString:@"icns"]) {
+        if ([ext isEqualToString:@"app"] || [ext isEqualToString:@"icns"]) {
+            key = [NSString stringWithFormat:@"2:%@", target];
+        } else if (ext.length > 0) {
             key = [NSString stringWithFormat:@"ext:%@", ext];
         } else {
             key = @"ext:__plain__";
@@ -538,7 +542,7 @@ static void bc_toggle_panel(void) {
             }
         }
         if (ch == 'q' || ch == 'Q') {
-            g_should_stop = 1;
+            atomic_store(&g_should_stop, 1);
             bc_emit_event(BC_EV_QUIT, 0);
             return YES;
         }
@@ -647,7 +651,7 @@ static void bc_toggle_panel(void) {
 
 - (void)menuQuit:(id)sender {
     (void)sender;
-    g_should_stop = 1;
+    atomic_store(&g_should_stop, 1);
     bc_emit_event(BC_EV_QUIT, 0);
 }
 
@@ -682,7 +686,7 @@ static dispatch_source_t bc_install_signal(int sig) {
     );
     if (src != nil) {
         dispatch_source_set_event_handler(src, ^{
-            g_should_stop = 1;
+            atomic_store(&g_should_stop, 1);
             bc_emit_event(BC_EV_QUIT, 0);
         });
         dispatch_resume(src);
@@ -904,10 +908,10 @@ int32_t bc_ui_wait_event(
     out_ev->kind = BC_EV_QUIT;
     out_ev->query_len = 0;
     out_ev->row_index = 0;
-    if (g_should_stop) {
+    if (atomic_load(&g_should_stop)) {
         return 0;
     }
-    while (!g_should_stop && !g_has_pending_event && !g_files_ready_flag) {
+    while (!atomic_load(&g_should_stop) && !g_has_pending_event && !g_files_ready_flag) {
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
                                              untilDate:[NSDate distantFuture]
@@ -918,7 +922,7 @@ int32_t bc_ui_wait_event(
             }
         }
     }
-    if (g_should_stop) {
+    if (atomic_load(&g_should_stop)) {
         out_ev->kind = BC_EV_QUIT;
         return 0;
     }
@@ -1034,7 +1038,7 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             return -2;
         }
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -1051,7 +1055,7 @@ int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             return -2;
         }
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -1066,7 +1070,7 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             return -2;
         }
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -1081,7 +1085,7 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
     }
     @autoreleasepool {
         NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
-        if (path == nil || path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        if (path == nil || ![path hasPrefix:@"/"] || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             return -2;
         }
         if (g_ql_task != nil && g_ql_task.isRunning) {
@@ -1400,6 +1404,44 @@ typedef struct {
     uint8_t stat_depth;
 } bc_bfs_item_t;
 
+static void bc_write_files_cache_bg(const char *home, size_t hlen, const uint8_t *blob, size_t blob_len) {
+    if (home == NULL || hlen == 0 || blob == NULL || blob_len < 4) return;
+    char d1[4096], d2[4096], d3[4096], final_p[4096], tmp_p[4096];
+    if (snprintf(d1, sizeof(d1), "%.*s/.local", (int)hlen, home) >= (int)sizeof(d1)) return;
+    if (snprintf(d2, sizeof(d2), "%.*s/.local/state", (int)hlen, home) >= (int)sizeof(d2)) return;
+    if (snprintf(d3, sizeof(d3), "%.*s/.local/state/bloodcast", (int)hlen, home) >= (int)sizeof(d3)) return;
+    if (snprintf(final_p, sizeof(final_p), "%s/files.bin", d3) >= (int)sizeof(final_p)) return;
+    mkdir(d1, 0700);
+    mkdir(d2, 0700);
+    mkdir(d3, 0700);
+    chmod(d3, 0700);
+
+    int fd = -1;
+    pid_t pid = getpid();
+    for (int attempt = 0; attempt < 16; attempt++) {
+        if (snprintf(tmp_p, sizeof(tmp_p), "%s/files.bin.tmp.%d.%d", d3, (int)pid, attempt) >= (int)sizeof(tmp_p)) return;
+        fd = open(tmp_p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0) break;
+    }
+    if (fd < 0) return;
+
+    static const uint8_t hdr[8] = { 'B', 'C', 'F', 'I', 1, 0, 0, 0 };
+    int ok = 1;
+    ssize_t w0 = write(fd, hdr, 8);
+    if (w0 != 8) ok = 0;
+    size_t off = 0;
+    while (ok && off < blob_len) {
+        ssize_t w = write(fd, blob + off, blob_len - off);
+        if (w <= 0) { ok = 0; break; }
+        off += (size_t)w;
+    }
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (!ok || rename(tmp_p, final_p) != 0) {
+        unlink(tmp_p);
+    }
+}
+
 static void bc_run_file_walk(const char *home) {
     if (home == NULL || home[0] == '\0') return;
 
@@ -1460,7 +1502,7 @@ static void bc_run_file_walk(const char *home) {
         char full[4096];
         int n = snprintf(full, sizeof(full), "%.*s/%s", (int)home_len_s, home, roots[r].sub);
         if (n <= 0 || (size_t)n >= sizeof(full)) continue;
-        int rfd = open(full, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int rfd = openat(home_fd, roots[r].sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
         if (rfd < 0) continue;
         root_fds[n_root_fds++] = rfd;
 
@@ -1473,20 +1515,21 @@ static void bc_run_file_walk(const char *home) {
         }
         count++;
         if (q_tail == q_cap) {
-            q_cap *= 2;
-            bc_bfs_item_t *nq = (bc_bfs_item_t *)realloc(q, q_cap * sizeof(bc_bfs_item_t));
+            size_t ncap = q_cap * 2;
+            bc_bfs_item_t *nq = (bc_bfs_item_t *)realloc(q, ncap * sizeof(bc_bfs_item_t));
             if (nq == NULL) break;
             q = nq;
+            q_cap = ncap;
         }
         char *rrel = strdup("");
         if (rrel == NULL) break;
         q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
     }
 
-    while (q_head < q_tail && count < MAX_ENTRIES && !g_should_stop) {
+    while (q_head < q_tail && count < MAX_ENTRIES && !atomic_load(&g_should_stop)) {
         bc_bfs_item_t cur = q[q_head++];
         int dfd = cur.rel[0] == '\0'
-            ? dup(cur.root_fd)
+            ? fcntl(cur.root_fd, F_DUPFD_CLOEXEC, 0)
             : openat(cur.root_fd, cur.rel, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
         if (dfd < 0) {
             free(cur.rel);
@@ -1499,7 +1542,7 @@ static void bc_run_file_walk(const char *home) {
             continue;
         }
         struct dirent *de;
-        while ((de = readdir(dir)) != NULL && count < MAX_ENTRIES && !g_should_stop) {
+        while ((de = readdir(dir)) != NULL && count < MAX_ENTRIES && !atomic_load(&g_should_stop)) {
             const char *nm = de->d_name;
             size_t nlen = de->d_namlen;
             if (nlen == 0 || nm[0] == '.' || nlen > 1024) continue;
@@ -1565,13 +1608,14 @@ static void bc_run_file_walk(const char *home) {
                             memcpy(nrel + rlen + 1, nm, nlen + 1);
                         }
                         if (q_tail == q_cap) {
-                            q_cap *= 2;
-                            bc_bfs_item_t *nq = (bc_bfs_item_t *)realloc(q, q_cap * sizeof(bc_bfs_item_t));
+                            size_t ncap = q_cap * 2;
+                            bc_bfs_item_t *nq = (bc_bfs_item_t *)realloc(q, ncap * sizeof(bc_bfs_item_t));
                             if (nq == NULL) {
                                 free(nrel);
                                 break;
                             }
                             q = nq;
+                            q_cap = ncap;
                         }
                         q[q_tail++] = (bc_bfs_item_t){ entry_idx, cur.root_fd, nrel, (uint8_t)(cur.depth + 1), cur.max_depth, cur.stat_depth };
                     }
@@ -1590,20 +1634,29 @@ static void bc_run_file_walk(const char *home) {
         close(root_fds[i]);
     }
 
-    if (g_should_stop) {
+    if (atomic_load(&g_should_stop)) {
         free(blob.data);
         return;
     }
     memcpy(blob.data, &count, 4);
+    bc_write_files_cache_bg(home, home_len_s, blob.data, blob.len);
 
+    int published = 0;
     pthread_mutex_lock(&g_files_mu);
-    free(g_files_blob);
-    g_files_blob = blob.data;
-    g_files_blob_len = blob.len;
+    if (!atomic_load(&g_should_stop)) {
+        free(g_files_blob);
+        g_files_blob = blob.data;
+        g_files_blob_len = blob.len;
+        published = 1;
+    }
     pthread_mutex_unlock(&g_files_mu);
 
+    if (!published) {
+        free(blob.data);
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!g_should_stop) {
+        if (!atomic_load(&g_should_stop)) {
             g_files_ready_flag = 1;
             bc_wake_app();
         }
@@ -1611,10 +1664,13 @@ static void bc_run_file_walk(const char *home) {
 }
 
 void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len) {
-    if (home_ptr == NULL || home_len == 0 || home_len >= sizeof(g_files_home)) {
+    if (home_ptr == NULL || home_len == 0 || home_len >= sizeof(g_files_home) || atomic_load(&g_should_stop)) {
         return;
     }
     pthread_mutex_lock(&g_files_mu);
+    if (g_files_group == nil) {
+        g_files_group = dispatch_group_create();
+    }
     memcpy(g_files_home, home_ptr, home_len);
     g_files_home[home_len] = '\0';
     if (g_files_scanning) {
@@ -1624,10 +1680,17 @@ void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len) {
     }
     g_files_scanning = 1;
     g_files_rescan_queued = 0;
+    dispatch_group_t grp = g_files_group;
     pthread_mutex_unlock(&g_files_mu);
 
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        while (!g_should_stop) {
+    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        for (;;) {
+            if (atomic_load(&g_should_stop)) {
+                pthread_mutex_lock(&g_files_mu);
+                g_files_scanning = 0;
+                pthread_mutex_unlock(&g_files_mu);
+                break;
+            }
             char local_home[4096];
             pthread_mutex_lock(&g_files_mu);
             memcpy(local_home, g_files_home, sizeof(local_home));
@@ -1637,7 +1700,7 @@ void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len) {
             bc_run_file_walk(local_home);
 
             pthread_mutex_lock(&g_files_mu);
-            if (!g_files_rescan_queued || g_should_stop) {
+            if (!g_files_rescan_queued || atomic_load(&g_should_stop)) {
                 g_files_scanning = 0;
                 pthread_mutex_unlock(&g_files_mu);
                 break;
@@ -1685,7 +1748,7 @@ static int bc_buf_push_rec(uint8_t *buf, size_t *pos, size_t cap, uint32_t paren
 }
 
 uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *buf_ptr, size_t buf_cap) {
-    if (home_ptr == NULL || home_len == 0 || home_len >= 4000 || buf_ptr == NULL || buf_cap < 64) {
+    if (home_ptr == NULL || home_len == 0 || home_len >= 4000 || buf_ptr == NULL || buf_cap < 128) {
         return 0;
     }
     char home[4096];
@@ -1697,20 +1760,24 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
     }
     home[hlen] = '\0';
 
+    int home_fd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (home_fd < 0) {
+        return 0;
+    }
+
     size_t pos = 4;
     uint32_t count = 0;
     if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, 0xFFFFFFFFu, 0, 1, 0, home, (uint16_t)hlen) != 0) {
+        close(home_fd);
         return 0;
     }
     count = 1;
 
     static const char *SUBS[] = { "Downloads", "Desktop", NULL };
-    const uint32_t MAX_RECENT = 2000;
-    for (int s = 0; SUBS[s] != NULL && count < MAX_RECENT; s++) {
-        char dir_path[4096];
-        int dn = snprintf(dir_path, sizeof(dir_path), "%s/%s", home, SUBS[s]);
-        if (dn <= 0 || (size_t)dn >= sizeof(dir_path)) continue;
-        int dfd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const uint32_t MAX_PER_DIR = 900;
+    for (int s = 0; SUBS[s] != NULL; s++) {
+        size_t dir_cap = (s == 0) ? (buf_cap / 2) : buf_cap;
+        int dfd = openat(home_fd, SUBS[s], O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
         if (dfd < 0) continue;
         DIR *dir = fdopendir(dfd);
         if (dir == NULL) {
@@ -1718,13 +1785,14 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
             continue;
         }
         uint32_t sub_idx = count;
-        if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, 0u, 1, 1, 0, SUBS[s], (uint16_t)strlen(SUBS[s])) != 0) {
+        if (bc_buf_push_rec(buf_ptr, &pos, dir_cap, 0u, 1, 1, 0, SUBS[s], (uint16_t)strlen(SUBS[s])) != 0) {
             closedir(dir);
-            break;
+            continue;
         }
         count++;
+        uint32_t dir_added = 0;
         struct dirent *de;
-        while ((de = readdir(dir)) != NULL && count < MAX_RECENT) {
+        while ((de = readdir(dir)) != NULL && dir_added < MAX_PER_DIR) {
             const char *nm = de->d_name;
             size_t nlen = de->d_namlen;
             if (nlen == 0 || nm[0] == '.' || nlen > 1024) continue;
@@ -1747,19 +1815,21 @@ uint64_t bc_ui_recent_snap(const uint8_t *home_ptr, size_t home_len, uint8_t *bu
             int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
             if (bc_is_media_library(nm, nlen)) mtime = 0;
             uint8_t stored_dir = (is_dir && !is_pkg) ? 1 : 0;
-            if (bc_buf_push_rec(buf_ptr, &pos, buf_cap, sub_idx, 2, stored_dir, mtime, nm, (uint16_t)nlen) != 0) {
+            if (bc_buf_push_rec(buf_ptr, &pos, dir_cap, sub_idx, 2, stored_dir, mtime, nm, (uint16_t)nlen) != 0) {
                 break;
             }
             count++;
+            dir_added++;
         }
         closedir(dir);
     }
+    close(home_fd);
     memcpy(buf_ptr, &count, 4);
     return (uint64_t)pos;
 }
 
 void bc_ui_shutdown(void) {
-    g_should_stop = 1;
+    atomic_store(&g_should_stop, 1);
     if (g_ql_task != nil && g_ql_task.isRunning) {
         [g_ql_task terminate];
     }
@@ -1779,6 +1849,12 @@ void bc_ui_shutdown(void) {
     if (g_sigint_src != nil) {
         dispatch_source_cancel(g_sigint_src);
         g_sigint_src = nil;
+    }
+    pthread_mutex_lock(&g_files_mu);
+    dispatch_group_t grp = g_files_group;
+    pthread_mutex_unlock(&g_files_mu);
+    if (grp != nil) {
+        dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
     }
     pthread_mutex_lock(&g_files_mu);
     free(g_files_blob);
