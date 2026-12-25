@@ -155,6 +155,7 @@ pub struct FileIndex {
     name_len: Vec<u16>,
     parent: Vec<u32>,
     masks: Vec<u32>,
+    path_masks: Vec<u32>,
     depth: Vec<u8>,
     is_dir: Vec<u8>,
     mtime: Vec<u64>,
@@ -2973,6 +2974,7 @@ pub fn empty_file_index() -> FileIndex {
         name_len: Vec.new<u16>(),
         parent: Vec.new<u32>(),
         masks: Vec.new<u32>(),
+        path_masks: Vec.new<u32>(),
         depth: Vec.new<u8>(),
         is_dir: Vec.new<u8>(),
         mtime: Vec.new<u64>(),
@@ -2993,6 +2995,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
     let name_len = Vec.with_capacity<u16>(count)
     let parent = Vec.with_capacity<u32>(count)
     let masks = Vec.with_capacity<u32>(count)
+    let path_masks = Vec.with_capacity<u32>(count)
     let depth = Vec.with_capacity<u8>(count)
     let is_dir = Vec.with_capacity<u8>(count)
     let mtime = Vec.with_capacity<u64>(count)
@@ -3019,10 +3022,18 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         names_b.push_bytes(nslice)
         pos += nlen_u64
 
+        let emask = compute_entry_mask_bytes(nslice)
+        let pmask = if par != 0xFFFFFFFFu32 && par.to_u64() < i {
+            path_masks[par.to_u64()] | emask
+        } else {
+            emask
+        }
+
         name_start.push(ns)
         name_len.push(nlen)
         parent.push(par)
-        masks.push(compute_entry_mask_bytes(nslice))
+        masks.push(emask)
+        path_masks.push(pmask)
         depth.push(dep)
         is_dir.push(idir)
         mtime.push(mt)
@@ -3063,6 +3074,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         name_len: name_len,
         parent: parent,
         masks: masks,
+        path_masks: path_masks,
         depth: depth,
         is_dir: is_dir,
         mtime: mtime,
@@ -3374,14 +3386,21 @@ pub fn query_file_index(
         normalize_query(leaf_part, mut norm, mut spans)
         let dqb = dir_norm.view_of()
         let lqb = norm.view_of()
+        let d_mask = if !dir_spans.is_empty() { compute_mask(dqb) } else { 0u32 }
         let l_mask = if !spans.is_empty() { compute_mask(lqb) } else { 0u32 }
+        let pmasks = fi.path_masks.view_of()
         let i: u64 = 0u64
         while i < n {
-            if fi.parent[i] == 0xFFFFFFFFu32 {
+            let par = fi.parent[i]
+            if par == 0xFFFFFFFFu32 {
                 i += 1
                 continue
             }
             if l_mask != 0u32 && (masks[i] & l_mask) != l_mask {
+                i += 1
+                continue
+            }
+            if d_mask != 0u32 && par.to_u64() < n && (pmasks[par.to_u64()] & d_mask) != d_mask {
                 i += 1
                 continue
             }

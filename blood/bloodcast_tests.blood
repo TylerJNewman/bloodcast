@@ -369,6 +369,14 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         assert rows.len() == 1u64
         assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
 
+        query_file_index(fi, boosts, "> downloads/", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].target == "/home/u/Downloads/invoice-2026.pdf"
+
+        query_file_index(fi, boosts, "> archive/old", 8u64, mut m, mut rows)
+        assert rows.len() == 1u64
+        assert rows[0].target == "/home/u/Documents/Archive/invoice-old.pdf"
+
         assert is_path_query("~")
         assert is_path_query("~/Downloads")
         assert is_path_query("/tmp")

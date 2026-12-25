@@ -1309,6 +1309,15 @@ static int bc_is_skip_dir(const char *name) {
     return 0;
 }
 
+static int bc_is_media_library(const char *name, size_t len) {
+    static const char *LIBS[] = { ".photoslibrary", ".musiclibrary", ".tvlibrary", NULL };
+    for (int i = 0; LIBS[i] != NULL; i++) {
+        size_t elen = strlen(LIBS[i]);
+        if (len > elen && strcasecmp(name + len - elen, LIBS[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 static int bc_is_pkg_dir(const char *name, size_t len) {
     for (int i = 0; BC_PKG_EXTS[i] != NULL; i++) {
         size_t elen = strlen(BC_PKG_EXTS[i]);
@@ -1407,7 +1416,10 @@ static void bc_run_file_walk(const char *home) {
         return;
     }
     count = 1;
-    q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, strdup(""), 0, 1, 0 };
+    char *home_rel = strdup("");
+    if (home_rel != NULL) {
+        q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, home_rel, 0, 1, 0 };
+    }
 
     for (int r = 0; roots[r].sub != NULL && count < MAX_ENTRIES; r++) {
         char full[4096];
@@ -1431,7 +1443,9 @@ static void bc_run_file_walk(const char *home) {
             if (nq == NULL) break;
             q = nq;
         }
-        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, strdup(""), is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
+        char *rrel = strdup("");
+        if (rrel == NULL) break;
+        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
     }
 
     while (q_head < q_tail && count < MAX_ENTRIES && !g_should_stop) {
@@ -1484,20 +1498,25 @@ static void bc_run_file_walk(const char *home) {
             }
             if (is_dir && bc_is_skip_dir(nm)) continue;
 
-            if (mtime == 0 && cur.depth < cur.stat_depth) {
+            int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
+            if (mtime == 0 && cur.depth < cur.stat_depth && !bc_is_media_library(nm, nlen)) {
                 struct stat st;
                 if (fstatat(dirfd(dir), nm, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mtime > 0) {
                     mtime = (uint64_t)st.st_mtime;
                 }
             }
+            if (bc_is_media_library(nm, nlen)) {
+                mtime = 0;
+            }
 
+            uint8_t stored_dir = (is_dir && !is_pkg) ? 1 : 0;
             uint32_t entry_idx = count;
-            if (bc_blob_push_rec(&blob, cur.idx, (uint8_t)(cur.depth + 1), is_dir, mtime, nm, (uint16_t)nlen) != 0) {
+            if (bc_blob_push_rec(&blob, cur.idx, (uint8_t)(cur.depth + 1), stored_dir, mtime, nm, (uint16_t)nlen) != 0) {
                 break;
             }
             count++;
 
-            if (is_dir && (uint8_t)(cur.depth + 1) < cur.max_depth && !bc_is_pkg_dir(nm, nlen)) {
+            if (stored_dir && (uint8_t)(cur.depth + 1) < cur.max_depth) {
                 size_t rlen = strlen(cur.rel);
                 size_t next_len = rlen == 0 ? nlen : rlen + 1 + nlen;
                 if (next_len < 3800) {
@@ -1609,6 +1628,9 @@ uint64_t bc_ui_files_copy(uint8_t *buf_ptr, size_t buf_cap) {
     if (g_files_blob != NULL && g_files_blob_len > 0 && buf_cap >= g_files_blob_len) {
         memcpy(buf_ptr, g_files_blob, g_files_blob_len);
         copied = (uint64_t)g_files_blob_len;
+        free(g_files_blob);
+        g_files_blob = NULL;
+        g_files_blob_len = 0;
     }
     pthread_mutex_unlock(&g_files_mu);
     return copied;
