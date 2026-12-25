@@ -34,7 +34,8 @@
     { "variant": "blood-v0", "status": "baseline", "note": "Blood 0.0.22 pkg/fuzzy linear scan + bounded top-8 insertion" },
     { "variant": "blood-v1", "status": "kept", "note": "Structural prefix + CamelCase/all-caps word-initial acronym bonus" },
     { "variant": "blood-v2", "status": "reverted", "note": "Flat buffer scan_ascii_records + 220 KiB byte_to_idx regressed p95, fresh-process time, and binary size on 2.1k corpus" },
-    { "variant": "blood-v3", "status": "kept", "note": "8.7 KiB L1-resident u32 ASCII bitmask prefilter + zero-alloc Span parsing + bounded top-8 + locked atomic persistent frecency" }
+    { "variant": "blood-v3", "status": "kept", "note": "8.7 KiB L1-resident u32 ASCII bitmask prefilter + zero-alloc Span parsing + bounded top-8 + locked atomic persistent frecency" },
+    { "variant": "blood-v4", "status": "kept", "note": "Lazy-dlopen AppKit dylib + streaming single-query cold path + two-tier sorted hot/cold 64-wide ordered-pair super-bitsets + CSR 2-char prefix/acronym index + exact 4-tier boundary branch-and-bound + zero-alloc QueryScratch + --opt=s --lto=full" }
   ],
-  "current_best": "blood-v3"
+  "current_best": "blood-v4"
 }

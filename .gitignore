@@ -4,6 +4,7 @@ __pycache__/
 blood/.blood/
 blood/bloodcast
 blood/bloodcast-*
+blood/libbloodcast_ui.dylib
 rust-baseline/target/
 .claude/hillclimb/bloodcast/*/
 dist/

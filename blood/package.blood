@@ -10,9 +10,8 @@ Package {
             include_dirs: ["."],
         },
         macos: Link {
-            c_sources: ["mac/bloodcast_mac.m"],
-            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"],
-            frameworks: ["AppKit", "ApplicationServices", "Carbon", "Foundation", "QuartzCore"],
+            c_sources: ["mac/bloodcast_bridge.c"],
+            c_flags: ["-std=c23", "-Wall", "-Wextra"],
         },
     },
 }

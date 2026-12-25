@@ -5,18 +5,91 @@ pub enum FrecencyError {
     Invalid { message: str },
 }
 
+@derive(Copy)
 pub struct Entry {
     kind: u8,
-    id: str,
-    name: str,
-    target: str,
+    is_ascii: u8,
+    initials_len: u8,
+    name_start: u32,
+    name_len: u32,
+    target_start: u32,
+    target_len: u32,
+    initials_start: u32,
     frecency_boost: i64,
-    initials: Vec<u8>,
+    initials_packed: u64,
 }
 
 pub struct Index {
+    names: Vec<u8>,
+    targets: Vec<u8>,
+    initials: Vec<u8>,
     masks: Vec<u32>,
     entries: Vec<Entry>,
+    hot_count: u64,
+    hot_words: u64,
+    hot_has_ord: bool,
+    hot_char: Vec<u64>,
+    hot_dup: Vec<u64>,
+    hot_char_super: Vec<u64>,
+    hot_ord: Vec<u64>,
+    hot_ord_super: Vec<u64>,
+    hot_ord_freq: Vec<u32>,
+    hot_freq: Vec<u32>,
+    cold_count: u64,
+    cold_words: u64,
+    cold_has_ord: bool,
+    cold_char: Vec<u64>,
+    cold_dup: Vec<u64>,
+    cold_char_super: Vec<u64>,
+    cold_ord: Vec<u64>,
+    cold_ord_super: Vec<u64>,
+    cold_ord_freq: Vec<u32>,
+    cold_lead: Vec<u64>,
+    cold_lead_super: Vec<u64>,
+    cold_bnd: Vec<u64>,
+    cold_bnd_super: Vec<u64>,
+    cold_adj: Vec<u64>,
+    cold_adj_super: Vec<u64>,
+    cold_freq: Vec<u32>,
+    cold_pref2_off: Vec<u32>,
+    cold_pref2_idx: Vec<u32>,
+    cold_init2_off: Vec<u32>,
+    cold_init2_idx: Vec<u32>,
+    cold_max_bnd_bonus: i64,
+}
+
+priv struct V4Work {
+    term_b: Vec<u64>,
+    pairs: Vec<u64>,
+    rem1: Vec<u64>,
+    rem2: Vec<u64>,
+    rem3: Vec<u64>,
+    cands: Vec<u64>,
+    scores: Vec<i64>,
+    alive: Vec<u64>,
+}
+
+pub struct QueryScratch {
+    norm: std.bytes.Bytes,
+    spans: Vec<Span>,
+    work: V4Work,
+}
+
+pub fn make_query_scratch() -> QueryScratch {
+    QueryScratch {
+        norm: std.bytes.Bytes.with_capacity(64),
+        spans: Vec.with_capacity<Span>(8),
+        work: V4Work {
+            term_b: Vec.with_capacity<u64>(32),
+            pairs: Vec.with_capacity<u64>(32),
+            rem1: Vec.filled<u64>(64u64, 0u64),
+            rem2: Vec.filled<u64>(64u64, 0u64),
+            rem3: Vec.filled<u64>(64u64, 0u64),
+            cands: Vec.with_capacity<u64>(64),
+            scores: Vec.with_capacity<i64>(64),
+            alive: Vec.with_capacity<u64>(64),
+        },
+    }
 }
 
 @derive(Copy)
@@ -36,6 +109,16 @@ pub struct Hit {
 pub struct Span {
     start: u64,
     end: u64,
+}
+
+@derive(Copy)
+priv struct StreamHit {
+    score: i64,
+    kind: u8,
+    name_start: u64,
+    name_len: u64,
+    target_start: u64,
+    target_len: u64,
 }
 
 @repr(C)
@@ -69,17 +152,74 @@ pub struct JsonQuery {
     query: str,
 }
 
-priv fn has_control_byte(s: str) -> bool {
+pub struct BoostLookup {
+    map: Map<str, i64>,
+    hashes: Set<u64>,
+}
+
+@inline
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+@inline
+priv fn is_upper_ascii(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+@inline
+priv fn is_lower_ascii(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+@inline
+priv fn is_alnum_ascii(b: u8) -> bool {
+    is_upper_ascii(b) || is_lower_ascii(b) || (b >= 48u8 && b <= 57u8)
+}
+
+@inline
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+@inline
+priv fn alnum_bucket(b: u8) -> u64 {
+    let lo = to_lower_ascii(b)
+    if lo >= 97u8 && lo <= 122u8 {
+        (lo - 97u8).to_u64()
+    } else if lo >= 48u8 && lo <= 57u8 {
+        26u64 + (lo - 48u8).to_u64()
+    } else {
+        36u64
+    }
+}
+
+@inline
+priv fn low_bits_mask(n: u64) -> u64 {
+    if n >= 64u64 {
+        0xFFFFFFFFFFFFFFFFu64
+    } else if n == 0u64 {
+        0u64
+    } else {
+        (1u64 << n) - 1u64
+    }
+}
+
+priv fn has_control_bytes(xs: [u8]) -> bool {
     let i: u64 = 0
-    let n = s.len()
+    let n = xs.len
     while i < n {
-        let c = s.byte(i)
+        let c = xs[i]
         if c < 32u8 || c == 127u8 {
             return true
         }
         i += 1
     }
     false
+}
+
+priv fn has_control_byte(s: str) -> bool {
+    has_control_bytes(s)
 }
 
 priv fn validate_frecency_id(id: str) fails { FrecencyError } {
@@ -91,42 +231,60 @@ priv fn validate_frecency_id(id: str) fails { FrecencyError } {
     }
 }
 
-priv fn to_lower_ascii(b: u8) -> u8 {
-    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
 }
 
-priv fn is_upper_ascii(b: u8) -> bool {
-    b >= 65u8 && b <= 90u8
-}
-
-priv fn is_lower_ascii(b: u8) -> bool {
-    b >= 97u8 && b <= 122u8
-}
-
-priv fn is_alnum_ascii(b: u8) -> bool {
-    is_upper_ascii(b) || is_lower_ascii(b) || (b >= 48u8 && b <= 57u8)
-}
-
-priv fn is_ascii_ws(b: u8) -> bool {
-    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
-}
-
-priv fn str_lt(a: str, b: str) -> bool {
-    let al = a.len()
-    let bl = b.len()
+priv fn bytes_lt(a: [u8], b: [u8]) -> bool {
+    let al = a.len
+    let bl = b.len
     let lim = if al < bl { al } else { bl }
     let i: u64 = 0
     while i < lim {
-        let ab = a.byte(i)
-        let bb = b.byte(i)
-        if ab != bb {
-            return ab < bb
+        if a[i] != b[i] {
+            return a[i] < b[i]
         }
         i += 1
     }
     al < bl
 }
 
+@overflow(wrap)
+priv fn fnv1a_step(h: u64, xs: [u8]) -> u64 {
+    let acc = h
+    let i: u64 = 0
+    while i < xs.len {
+        acc = (acc ^ xs[i].to_u64()) * 1099511628211u64
+        i += 1
+    }
+    acc
+}
+
+priv fn fnv1a_str(s: str) -> u64 {
+    fnv1a_step(14695981039346656037u64, s)
+}
+
+priv fn fnv1a_id(kind_s: [u8], key: [u8]) -> u64 {
+    let h = fnv1a_step(14695981039346656037u64, kind_s)
+    let h2 = fnv1a_step(h, ":")
+    fnv1a_step(h2, key)
+}
+
+priv fn kind_prefix(kind: u8) -> str {
+    if kind == 0u8 { "app" } else if kind == 1u8 { "cmd" } else { "file" }
+}
+
+@inline
 priv fn char_bit(b: u8) -> u32 {
     let lo = to_lower_ascii(b)
     if lo >= 97u8 && lo <= 122u8 {
@@ -153,12 +311,12 @@ pub fn compute_mask(bytes: [u8]) -> u32 {
     mask
 }
 
-pub fn compute_entry_mask(name: str) -> u32 {
+pub fn compute_entry_mask_bytes(name: [u8]) -> u32 {
     let mask: u32 = 0u32
     let i: u64 = 0
-    let n = name.len()
+    let n = name.len
     while i < n {
-        let b = name.byte(i)
+        let b = name[i]
         if b >= 128u8 {
             return 0xFFFFFFFFu32
         }
@@ -168,25 +326,36 @@ pub fn compute_entry_mask(name: str) -> u32 {
     mask
 }
 
-pub fn extract_initials(name: str) -> Vec<u8> {
-    let n = name.len()
+priv fn is_ascii_bytes(xs: [u8]) -> bool {
+    let i: u64 = 0
+    let n = xs.len
+    while i < n {
+        if xs[i] >= 128u8 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn extract_initials_into(name: [u8], mut out: Vec<u8>) {
+    let n = name.len
     let k: u64 = 0
     while k < n {
-        if name.byte(k) >= 128u8 {
-            return Vec.new<u8>()
+        if name[k] >= 128u8 {
+            return
         }
         k += 1
     }
-    let out = Vec.with_capacity<u8>(8)
     let i: u64 = 0
     while i < n {
-        while i < n && !is_alnum_ascii(name.byte(i)) {
+        while i < n && !is_alnum_ascii(name[i]) {
             i += 1
         }
         let ws = i
         let all_upper = true
-        while i < n && is_alnum_ascii(name.byte(i)) {
-            if !is_upper_ascii(name.byte(i)) {
+        while i < n && is_alnum_ascii(name[i]) {
+            if !is_upper_ascii(name[i]) {
                 all_upper = false
             }
             i += 1
@@ -198,15 +367,15 @@ pub fn extract_initials(name: str) -> Vec<u8> {
         if all_upper && wlen >= 2u64 && wlen <= 3u64 {
             let j = ws
             while j < i {
-                out.push(to_lower_ascii(name.byte(j)))
+                out.push(to_lower_ascii(name[j]))
                 j += 1
             }
         } else {
-            out.push(to_lower_ascii(name.byte(ws)))
-            let prev_lower = is_lower_ascii(name.byte(ws))
+            out.push(to_lower_ascii(name[ws]))
+            let prev_lower = is_lower_ascii(name[ws])
             let j = ws + 1u64
             while j < i {
-                let b = name.byte(j)
+                let b = name[j]
                 if is_upper_ascii(b) && prev_lower {
                     out.push(to_lower_ascii(b))
                 }
@@ -215,17 +384,51 @@ pub fn extract_initials(name: str) -> Vec<u8> {
             }
         }
     }
-    out
 }
 
-priv fn initials_prefix_match(q: [u8], initials: Vec<u8>) -> bool {
-    let qn = q.len
-    if qn < 2u64 || qn > initials.len() {
+priv fn pack_initials_u64(xs: [u8]) -> u64 {
+    let acc: u64 = 0u64
+    let lim = if xs.len < 8u64 { xs.len } else { 8u64 }
+    let i: u64 = 0
+    while i < lim {
+        acc = acc | (xs[i].to_u64() << (i * 8u64))
+        i += 1
+    }
+    acc
+}
+
+@inline
+priv fn pack_query_u64(qb: [u8]) -> u64 {
+    let acc: u64 = 0u64
+    let lim = if qb.len < 8u64 { qb.len } else { 8u64 }
+    let i: u64 = 0
+    while i < lim {
+        acc = acc | (qb[i].to_u64() << (i * 8u64))
+        i += 1
+    }
+    acc
+}
+
+@inline
+priv fn initials_prefix_match_fast(
+    qb: [u8],
+    q_packed: u64,
+    q_pack_mask: u64,
+    e: Entry,
+    initials_buf: [u8],
+) -> bool {
+    let qn = qb.len
+    let ilen = e.initials_len.to_u64()
+    if qn < 2u64 || qn > ilen {
         return false
     }
+    if qn <= 8u64 {
+        return (e.initials_packed & q_pack_mask) == q_packed
+    }
+    let st = e.initials_start.to_u64()
     let i: u64 = 0
     while i < qn {
-        if to_lower_ascii(q[i]) != initials[i] {
+        if qb[i] != initials_buf[st + i] {
             return false
         }
         i += 1
@@ -233,14 +436,15 @@ priv fn initials_prefix_match(q: [u8], initials: Vec<u8>) -> bool {
     true
 }
 
-priv fn starts_with_ci(hay: str, prefix: [u8]) -> bool {
+@inline
+priv fn starts_with_ci_bytes(hay: [u8], prefix: [u8]) -> bool {
     let pn = prefix.len
-    if pn == 0u64 || pn > hay.len() {
+    if pn == 0u64 || pn > hay.len {
         return false
     }
     let i: u64 = 0
     while i < pn {
-        if to_lower_ascii(hay.byte(i)) != to_lower_ascii(prefix[i]) {
+        if to_lower_ascii(hay[i]) != prefix[i] {
             return false
         }
         i += 1
@@ -446,78 +650,805 @@ pub fn record_frecency(path: str, id: str, now_ts: u64) needs { std.sys.Fs, std.
     }
 }
 
-priv fn frecency_boost_map(table: Map<str, FrecencyStat>, now_ts: u64) -> Map<str, i64> {
-    let out = Map.new<str, i64>()
+pub fn make_boost_lookup(table: Map<str, FrecencyStat>, now_ts: u64) -> BoostLookup {
+    let map = Map.new<str, i64>()
+    let hashes = Set.new<u64>()
     let keys = table.keys_view()
     let i: u64 = 0
     while i < keys.len {
         let k = keys[i]
         if table.lookup(k) is .Some(st) {
-            out.insert(k.clone(), frecency_boost(st.count, st.last_ts, now_ts))
+            map.insert(k.clone(), frecency_boost(st.count, st.last_ts, now_ts))
+            let _ = hashes.insert(fnv1a_str(k))
         }
         i += 1
+    }
+    BoostLookup { map: map, hashes: hashes }
+}
+
+priv fn lookup_boost(boosts: BoostLookup, kind_s: [u8], name: [u8], target: [u8], mut id_scratch: std.bytes.Bytes) -> i64 {
+    if boosts.hashes.is_empty() {
+        return 0
+    }
+    let use_name = bytes_eq(kind_s, "cmd") || target.len == 0u64
+    let key = if use_name { name } else { target }
+    let h = fnv1a_id(kind_s, key)
+    if !boosts.hashes.contains(h) {
+        return 0
+    }
+    id_scratch.clear()
+    id_scratch.push_bytes(kind_s)
+    id_scratch.push_byte(58u8)
+    id_scratch.push_bytes(key)
+    let key_str = (try id_scratch.to_str()).ok() ?? ""
+    boosts.map.lookup(key_str) ?? 0
+}
+
+priv fn entry_name_slice(index: Index, e: Entry) -> [u8] {
+    let s = e.name_start.to_u64()
+    index.names.view_of()[s..s + e.name_len.to_u64()]
+}
+
+priv fn entry_target_slice(index: Index, e: Entry) -> [u8] {
+    let s = e.target_start.to_u64()
+    index.targets.view_of()[s..s + e.target_len.to_u64()]
+}
+
+priv fn push_entry_id(mut out: std.bytes.Bytes, index: Index, e: Entry) {
+    out.push_str(kind_prefix(e.kind))
+    out.push_byte(58u8)
+    if e.kind == 1u8 || e.target_len == 0u32 {
+        out.push_bytes(entry_name_slice(index, e))
+    } else {
+        out.push_bytes(entry_target_slice(index, e))
+    }
+}
+
+priv fn make_entry_id_str(index: Index, e: Entry) -> str {
+    let buf = std.bytes.Bytes.with_capacity(64)
+    push_entry_id(mut buf, index, e)
+    (try buf.into_str()).ok() ?? ""
+}
+
+priv fn append_entry_raw(
+    mut names: std.bytes.Bytes,
+    mut targets: std.bytes.Bytes,
+    mut initials: Vec<u8>,
+    mut hot_entries: Vec<Entry>,
+    mut cold_entries: Vec<Entry>,
+    kind: u8,
+    name: [u8],
+    target: [u8],
+    boost: i64,
+) {
+    let ns = names.len().to_u32()
+    let nl = name.len.to_u32()
+    names.push_bytes(name)
+    let ts = targets.len().to_u32()
+    let tl = target.len.to_u32()
+    targets.push_bytes(target)
+
+    let ascii = is_ascii_bytes(name)
+    let init_s = initials.len().to_u32()
+    if ascii {
+        extract_initials_into(name, mut initials)
+    }
+    let init_len_full = initials.len() - init_s.to_u64()
+    let init_len = if init_len_full > 255u64 { 255u8 } else { init_len_full.to_u8() }
+    let packed = pack_initials_u64(initials.view_of()[init_s.to_u64()..init_s.to_u64() + init_len.to_u64()])
+    let e = Entry {
+        kind: kind,
+        is_ascii: if ascii { 1u8 } else { 0u8 },
+        initials_len: init_len,
+        name_start: ns,
+        name_len: nl,
+        target_start: ts,
+        target_len: tl,
+        initials_start: init_s,
+        frecency_boost: boost,
+        initials_packed: packed,
+    }
+    if kind == 2u8 && boost == 0 && ascii {
+        cold_entries.push(e)
+    } else {
+        hot_entries.push(e)
+    }
+}
+
+priv fn cold_entry_less(names: [u8], targets: [u8], a: Entry, b: Entry) -> bool {
+    if a.name_len != b.name_len {
+        return a.name_len < b.name_len
+    }
+    let na = names[a.name_start.to_u64()..a.name_start.to_u64() + a.name_len.to_u64()]
+    let nb = names[b.name_start.to_u64()..b.name_start.to_u64() + b.name_len.to_u64()]
+    if !bytes_eq(na, nb) {
+        return bytes_lt(na, nb)
+    }
+    let ta = targets[a.target_start.to_u64()..a.target_start.to_u64() + a.target_len.to_u64()]
+    let tb = targets[b.target_start.to_u64()..b.target_start.to_u64() + b.target_len.to_u64()]
+    bytes_lt(ta, tb)
+}
+
+priv fn sift_down_cold(names: [u8], targets: [u8], mut arr: Vec<Entry>, start: u64, end: u64) {
+    let root = start
+    while (root * 2u64 + 1u64) < end {
+        let child = root * 2u64 + 1u64
+        let swap_i = root
+        if cold_entry_less(names, targets, arr[swap_i], arr[child]) {
+            swap_i = child
+        }
+        if child + 1u64 < end && cold_entry_less(names, targets, arr[swap_i], arr[child + 1u64]) {
+            swap_i = child + 1u64
+        }
+        if swap_i == root {
+            return
+        }
+        let tmp = arr[root]
+        arr[root] = arr[swap_i]
+        arr[swap_i] = tmp
+        root = swap_i
+    }
+}
+
+priv fn sort_cold_entries(names: [u8], targets: [u8], mut arr: Vec<Entry>) {
+    let n = arr.len()
+    if n <= 1u64 {
+        return
+    }
+    let start = n / 2u64
+    while start > 0u64 {
+        start -= 1u64
+        sift_down_cold(names, targets, mut arr, start, n)
+    }
+    let end = n
+    while end > 1u64 {
+        end -= 1u64
+        let tmp = arr[end]
+        arr[end] = arr[0]
+        arr[0] = tmp
+        sift_down_cold(names, targets, mut arr, 0u64, end)
+    }
+}
+
+priv fn sort_hot_entries(mut arr: Vec<Entry>) {
+    let n = arr.len()
+    let i: u64 = 1u64
+    while i < n {
+        let cur = arr[i]
+        let j = i
+        while j > 0u64 {
+            let prev = arr[j - 1u64]
+            let before = if cur.frecency_boost != prev.frecency_boost {
+                cur.frecency_boost > prev.frecency_boost
+            } else {
+                cur.kind < prev.kind
+            }
+            if before {
+                arr[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        arr[j] = cur
+        i += 1
+    }
+}
+
+priv fn finalize_index(
+    move names_b: std.bytes.Bytes,
+    move targets_b: std.bytes.Bytes,
+    move initials: Vec<u8>,
+    move hot_entries: Vec<Entry>,
+    move cold_entries: Vec<Entry>,
+) -> Index {
+    let p: u64 = 0
+    while p < 64u64 {
+        names_b.push_byte(0u8)
+        p += 1
+    }
+    let names = std.bytes.Bytes.into_vec(move names_b)
+    let targets = std.bytes.Bytes.into_vec(move targets_b)
+    let nv = names.view_of()
+    let tv = targets.view_of()
+    let iv = initials.view_of()
+
+    sort_hot_entries(mut hot_entries)
+    sort_cold_entries(nv, tv, mut cold_entries)
+
+    let hot_count = hot_entries.len()
+    let cold_count = cold_entries.len()
+    let total = hot_count + cold_count
+
+    let entries = Vec.with_capacity<Entry>(total)
+    let masks = Vec.with_capacity<u32>(total)
+
+    let hot_words = (hot_count + 63u64) / 64u64
+    let cold_words = (cold_count + 63u64) / 64u64
+    let hot_has_ord = hot_words > 0u64 && hot_words <= 64u64
+    let cold_has_ord = cold_words > 0u64 && cold_words <= 64u64
+
+    let hot_char = Vec.filled<u64>(36u64 * hot_words, 0u64)
+    let hot_dup = Vec.filled<u64>(36u64 * hot_words, 0u64)
+    let hot_char_super = Vec.filled<u64>(36u64, 0u64)
+    let hot_ord = Vec.filled<u64>(if hot_has_ord { 1296u64 * hot_words } else { 0u64 }, 0u64)
+    let hot_ord_super = Vec.filled<u64>(if hot_has_ord { 1296u64 } else { 0u64 }, 0u64)
+    let hot_ord_freq = Vec.filled<u32>(if hot_has_ord { 1296u64 } else { 0u64 }, 0u32)
+    let hot_freq = Vec.filled<u32>(36u64, 0u32)
+
+    let cold_char = Vec.filled<u64>(36u64 * cold_words, 0u64)
+    let cold_dup = Vec.filled<u64>(36u64 * cold_words, 0u64)
+    let cold_char_super = Vec.filled<u64>(36u64, 0u64)
+    let cold_ord = Vec.filled<u64>(if cold_has_ord { 1296u64 * cold_words } else { 0u64 }, 0u64)
+    let cold_ord_super = Vec.filled<u64>(if cold_has_ord { 1296u64 } else { 0u64 }, 0u64)
+    let cold_ord_freq = Vec.filled<u32>(if cold_has_ord { 1296u64 } else { 0u64 }, 0u32)
+    let cold_lead = Vec.filled<u64>(37u64 * cold_words, 0u64)
+    let cold_lead_super = Vec.filled<u64>(37u64, 0u64)
+    let cold_bnd = Vec.filled<u64>(37u64 * cold_words, 0u64)
+    let cold_bnd_super = Vec.filled<u64>(37u64, 0u64)
+    let cold_adj = Vec.filled<u64>(if cold_has_ord { 1296u64 * cold_words } else { 0u64 }, 0u64)
+    let cold_adj_super = Vec.filled<u64>(if cold_has_ord { 1296u64 } else { 0u64 }, 0u64)
+    let cold_freq = Vec.filled<u32>(36u64, 0u32)
+    let cold_max_bnd_bonus: i64 = 0
+
+    let hi: u64 = 0
+    while hi < hot_count {
+        let e = hot_entries[hi]
+        entries.push(e)
+        let ns = e.name_start.to_u64()
+        let ne = ns + e.name_len.to_u64()
+        let nslice = nv[ns..ne]
+        masks.push(compute_entry_mask_bytes(nslice))
+        let w = hi >> 6u64
+        let bit = 1u64 << (hi & 63u64)
+        let wbit = if hot_has_ord { 1u64 << w } else { 0u64 }
+        let seen: u64 = 0u64
+        let ci: u64 = 0
+        while ci < nslice.len {
+            let ch = nslice[ci]
+            let b: u64 = 36u64
+            let step: u64 = 1u64
+            if ch < 128u8 {
+                b = alnum_bucket(ch)
+            } else if ch == 0xC5u8 && ci + 1u64 < nslice.len && nslice[ci + 1u64] == 0xBFu8 {
+                b = 18u64
+                step = 2u64
+            } else if ch == 0xE2u8 && ci + 2u64 < nslice.len && nslice[ci + 1u64] == 0x84u8 && nslice[ci + 2u64] == 0xAAu8 {
+                b = 10u64
+                step = 3u64
+            }
+            if b < 36u64 {
+                if hot_has_ord {
+                    let s = seen
+                    while s != 0u64 {
+                        let lb = s.trailing_zeros()
+                        s &= s - 1u64
+                        let pidx = lb * 36u64 + b
+                        let slot = pidx * hot_words + w
+                        if (hot_ord[slot] & bit) == 0u64 {
+                            hot_ord[slot] |= bit
+                            hot_ord_super[pidx] |= wbit
+                            hot_ord_freq[pidx] += 1u32
+                        }
+                    }
+                }
+                let bbit = 1u64 << b
+                if (seen & bbit) != 0u64 {
+                    hot_dup[b * hot_words + w] |= bit
+                } else {
+                    seen |= bbit
+                    hot_char[b * hot_words + w] |= bit
+                    hot_char_super[b] |= wbit
+                    hot_freq[b] += 1u32
+                }
+            }
+            ci += step
+        }
+        hi += 1
+    }
+
+    let pref2_cnt = Vec.filled<u32>(1296u64, 0u32)
+    let init2_cnt = Vec.filled<u32>(1296u64, 0u32)
+
+    let ci_e: u64 = 0
+    while ci_e < cold_count {
+        let e = cold_entries[ci_e]
+        entries.push(e)
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        let nslice = nv[ns..ns + nl]
+        masks.push(compute_entry_mask_bytes(nslice))
+        let w = ci_e >> 6u64
+        let bit = 1u64 << (ci_e & 63u64)
+        let wbit = if cold_has_ord { 1u64 << w } else { 0u64 }
+        let seen: u64 = 0u64
+        let prev_b: u64 = 36u64
+        let k: u64 = 0
+        while k < nl {
+            let ch = nslice[k]
+            let b = alnum_bucket(ch)
+            if b < 36u64 {
+                if cold_has_ord {
+                    let s = seen
+                    while s != 0u64 {
+                        let lb = s.trailing_zeros()
+                        s &= s - 1u64
+                        let pidx = lb * 36u64 + b
+                        let slot = pidx * cold_words + w
+                        if (cold_ord[slot] & bit) == 0u64 {
+                            cold_ord[slot] |= bit
+                            cold_ord_super[pidx] |= wbit
+                            cold_ord_freq[pidx] += 1u32
+                        }
+                    }
+                    if prev_b < 36u64 {
+                        let aidx = prev_b * 36u64 + b
+                        cold_adj[aidx * cold_words + w] |= bit
+                        cold_adj_super[aidx] |= wbit
+                    }
+                }
+                let bbit = 1u64 << b
+                if (seen & bbit) != 0u64 {
+                    cold_dup[b * cold_words + w] |= bit
+                } else {
+                    seen |= bbit
+                    cold_char[b * cold_words + w] |= bit
+                    cold_char_super[b] |= wbit
+                    cold_freq[b] += 1u32
+                }
+            }
+            if k == 0u64 {
+                cold_bnd[b * cold_words + w] |= bit
+                cold_bnd_super[b] |= wbit
+            } else {
+                let bbon = fuzzy.boundary_after_u8(nslice[k - 1u64], ch)
+                if bbon > 0u8 {
+                    let bi = bbon.to_i64()
+                    if bi > cold_max_bnd_bonus {
+                        cold_max_bnd_bonus = bi
+                    }
+                    cold_bnd[b * cold_words + w] |= bit
+                    cold_bnd_super[b] |= wbit
+                }
+            }
+            prev_b = b
+            k += 1
+        }
+        if nl > 0u64 {
+            let lb = alnum_bucket(nslice[0])
+            cold_lead[lb * cold_words + w] |= bit
+            cold_lead_super[lb] |= wbit
+            if nl >= 2u64 && lb < 36u64 {
+                let lb1 = alnum_bucket(nslice[1])
+                if lb1 < 36u64 {
+                    pref2_cnt[lb * 36u64 + lb1] += 1u32
+                }
+            }
+        }
+        if e.initials_len > 0u8 {
+            let ist = e.initials_start.to_u64()
+            let ib = alnum_bucket(iv[ist])
+            if ib < 36u64 {
+                cold_lead[ib * cold_words + w] |= bit
+                cold_lead_super[ib] |= wbit
+                if e.initials_len >= 2u8 {
+                    let ib1 = alnum_bucket(iv[ist + 1u64])
+                    if ib1 < 36u64 {
+                        init2_cnt[ib * 36u64 + ib1] += 1u32
+                    }
+                }
+            }
+        }
+        ci_e += 1
+    }
+
+    let cold_pref2_off = Vec.filled<u32>(1297u64, 0u32)
+    let cold_init2_off = Vec.filled<u32>(1297u64, 0u32)
+    let p_sum: u32 = 0u32
+    let i_sum: u32 = 0u32
+    let bi_csr: u64 = 0
+    while bi_csr < 1296u64 {
+        cold_pref2_off[bi_csr] = p_sum
+        p_sum += pref2_cnt[bi_csr]
+        cold_init2_off[bi_csr] = i_sum
+        i_sum += init2_cnt[bi_csr]
+        bi_csr += 1
+    }
+    cold_pref2_off[1296u64] = p_sum
+    cold_init2_off[1296u64] = i_sum
+
+    let cold_pref2_idx = Vec.filled<u32>(p_sum.to_u64(), 0u32)
+    let cold_init2_idx = Vec.filled<u32>(i_sum.to_u64(), 0u32)
+    let pref2_cur = Vec.filled<u32>(1296u64, 0u32)
+    let init2_cur = Vec.filled<u32>(1296u64, 0u32)
+    let bj: u64 = 0
+    while bj < 1296u64 {
+        pref2_cur[bj] = cold_pref2_off[bj]
+        init2_cur[bj] = cold_init2_off[bj]
+        bj += 1
+    }
+
+    let ci_f: u64 = 0
+    while ci_f < cold_count {
+        let idx_u32 = (hot_count + ci_f).to_u32()
+        let e = entries[hot_count + ci_f]
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        if nl >= 2u64 {
+            let b0 = alnum_bucket(nv[ns])
+            let b1 = alnum_bucket(nv[ns + 1u64])
+            if b0 < 36u64 && b1 < 36u64 {
+                let bk = b0 * 36u64 + b1
+                let pos = pref2_cur[bk].to_u64()
+                cold_pref2_idx[pos] = idx_u32
+                pref2_cur[bk] += 1u32
+            }
+        }
+        if e.initials_len >= 2u8 {
+            let ist = e.initials_start.to_u64()
+            let b0 = alnum_bucket(iv[ist])
+            let b1 = alnum_bucket(iv[ist + 1u64])
+            if b0 < 36u64 && b1 < 36u64 {
+                let bk = b0 * 36u64 + b1
+                let pos = init2_cur[bk].to_u64()
+                cold_init2_idx[pos] = idx_u32
+                init2_cur[bk] += 1u32
+            }
+        }
+        ci_f += 1
+    }
+
+    Index {
+        names: names,
+        targets: targets,
+        initials: initials,
+        masks: masks,
+        entries: entries,
+        hot_count: hot_count,
+        hot_words: hot_words,
+        hot_has_ord: hot_has_ord,
+        hot_char: hot_char,
+        hot_dup: hot_dup,
+        hot_char_super: hot_char_super,
+        hot_ord: hot_ord,
+        hot_ord_super: hot_ord_super,
+        hot_ord_freq: hot_ord_freq,
+        hot_freq: hot_freq,
+        cold_count: cold_count,
+        cold_words: cold_words,
+        cold_has_ord: cold_has_ord,
+        cold_char: cold_char,
+        cold_dup: cold_dup,
+        cold_char_super: cold_char_super,
+        cold_ord: cold_ord,
+        cold_ord_super: cold_ord_super,
+        cold_ord_freq: cold_ord_freq,
+        cold_lead: cold_lead,
+        cold_lead_super: cold_lead_super,
+        cold_bnd: cold_bnd,
+        cold_bnd_super: cold_bnd_super,
+        cold_adj: cold_adj,
+        cold_adj_super: cold_adj_super,
+        cold_freq: cold_freq,
+        cold_pref2_off: cold_pref2_off,
+        cold_pref2_idx: cold_pref2_idx,
+        cold_init2_off: cold_init2_off,
+        cold_init2_idx: cold_init2_idx,
+        cold_max_bnd_bonus: cold_max_bnd_bonus,
+    }
+}
+
+pub fn load_corpus(path: str, boosts: BoostLookup) -> Index needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    let rb: [u8] = raw
+    let rlen = rb.len
+    let names = std.bytes.Bytes.with_capacity(rlen / 2u64 + 64u64)
+    let targets = std.bytes.Bytes.with_capacity(rlen)
+    let initials = Vec.with_capacity<u8>(8192)
+    let hot = Vec.with_capacity<Entry>(256)
+    let cold = Vec.with_capacity<Entry>(2200)
+    let id_scratch = std.bytes.Bytes.with_capacity(128)
+
+    let pos: u64 = 0
+    while pos < rlen {
+        let line_start = pos
+        while pos < rlen && rb[pos] != 10u8 {
+            pos += 1
+        }
+        let has_nl = pos < rlen
+        let line_end = pos
+        if has_nl {
+            pos += 1
+            if line_end > line_start && rb[line_end - 1u64] == 13u8 {
+                line_end -= 1u64
+            }
+        }
+        if line_end == line_start {
+            continue
+        }
+        let t1 = line_start
+        while t1 < line_end && rb[t1] != 9u8 {
+            t1 += 1
+        }
+        if t1 >= line_end {
+            fail std.Malformed { at: line_start }
+        }
+        let t2 = t1 + 1u64
+        while t2 < line_end && rb[t2] != 9u8 {
+            t2 += 1
+        }
+        if t2 >= line_end {
+            fail std.Malformed { at: line_start }
+        }
+        let chk = t2 + 1u64
+        while chk < line_end {
+            if rb[chk] == 9u8 {
+                fail std.Malformed { at: chk }
+            }
+            chk += 1
+        }
+        let kind_s = rb[line_start..t1]
+        let name_s = rb[t1 + 1u64..t2]
+        let target_s = rb[t2 + 1u64..line_end]
+        if name_s.len == 0u64 || has_control_bytes(name_s) || has_control_bytes(target_s) {
+            fail std.Malformed { at: line_start }
+        }
+        let kind: u8 = if bytes_eq(kind_s, "app") {
+            0u8
+        } else if bytes_eq(kind_s, "cmd") {
+            1u8
+        } else if bytes_eq(kind_s, "file") {
+            2u8
+        } else {
+            fail std.Malformed { at: line_start }
+        }
+        let boost = lookup_boost(boosts, kind_s, name_s, target_s, mut id_scratch)
+        append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, kind, name_s, target_s, boost)
+    }
+    finalize_index(move names, move targets, move initials, move hot, move cold)
+}
+
+priv fn stream_hit_better(rb: [u8], a: StreamHit, b: StreamHit) -> bool {
+    if a.score != b.score {
+        return a.score > b.score
+    }
+    if a.name_len != b.name_len {
+        return a.name_len < b.name_len
+    }
+    let na = rb[a.name_start..a.name_start + a.name_len]
+    let nb = rb[b.name_start..b.name_start + b.name_len]
+    if !bytes_eq(na, nb) {
+        return bytes_lt(na, nb)
+    }
+    let ta = rb[a.target_start..a.target_start + a.target_len]
+    let tb = rb[b.target_start..b.target_start + b.target_len]
+    if !bytes_eq(ta, tb) {
+        return bytes_lt(ta, tb)
+    }
+    a.kind < b.kind
+}
+
+priv fn insert_stream_top_k(rb: [u8], mut top: Vec<StreamHit>, hit: StreamHit, limit: u64) {
+    if limit == 0u64 {
+        return
+    }
+    let n = top.len()
+    if n == limit && !stream_hit_better(rb, hit, top[n - 1u64]) {
+        return
+    }
+    if n < limit {
+        top.push(hit)
+    } else {
+        top[limit - 1u64] = hit
+    }
+    let pos = top.len() - 1u64
+    while pos > 0u64 {
+        let prev = top[pos - 1u64]
+        let cur = top[pos]
+        if stream_hit_better(rb, cur, prev) {
+            top[pos - 1u64] = cur
+            top[pos] = prev
+            pos -= 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn stream_single_query(
+    corpus_path: str,
+    boosts: BoostLookup,
+    single_query: str,
+    mode: u8,
+) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(corpus_path)?
+    let rb: [u8] = raw
+    let rlen = rb.len
+    let norm = std.bytes.Bytes.with_capacity(64)
+    let spans = Vec.with_capacity<Span>(8)
+    normalize_query(single_query, mut norm, mut spans)
+    let qb = norm.view_of()
+    let has_terms = !spans.is_empty()
+    let single_term = spans.len() == 1u64
+    let use_bitmask = mode >= 3u8
+    let use_structural = mode >= 1u8
+    let q_mask = if has_terms && use_bitmask { compute_mask(qb) } else { 0u32 }
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let top = Vec.with_capacity<StreamHit>(16)
+    let id_scratch = std.bytes.Bytes.with_capacity(128)
+    let init_scratch = Vec.with_capacity<u8>(16)
+
+    let pos: u64 = 0
+    while pos < rlen {
+        let line_start = pos
+        if rb[pos] == 10u8 {
+            pos += 1
+            continue
+        }
+        if rb[pos] == 13u8 {
+            if pos + 1u64 < rlen && rb[pos + 1u64] == 10u8 {
+                pos += 2
+                continue
+            }
+            fail std.Malformed { at: pos }
+        }
+        while pos < rlen && rb[pos] != 9u8 {
+            let b = rb[pos]
+            if b == 10u8 || b < 32u8 || b == 127u8 {
+                fail std.Malformed { at: line_start }
+            }
+            pos += 1
+        }
+        if pos >= rlen {
+            fail std.Malformed { at: line_start }
+        }
+        let t1 = pos
+        pos += 1
+        let ns = pos
+        let entry_mask: u32 = 0u32
+        while pos < rlen && rb[pos] != 9u8 {
+            let b = rb[pos]
+            if b < 32u8 || b == 127u8 {
+                fail std.Malformed { at: line_start }
+            }
+            if b >= 128u8 {
+                entry_mask = 0xFFFFFFFFu32
+            } else {
+                entry_mask |= char_bit(b)
+            }
+            pos += 1
+        }
+        if pos >= rlen {
+            fail std.Malformed { at: line_start }
+        }
+        let t2 = pos
+        let nl = t2 - ns
+        if nl == 0u64 {
+            fail std.Malformed { at: line_start }
+        }
+        pos += 1
+        let ts = pos
+        let line_end = pos
+        while pos < rlen && rb[pos] != 10u8 {
+            let b = rb[pos]
+            if b == 9u8 {
+                fail std.Malformed { at: pos }
+            }
+            if b == 13u8 {
+                if pos + 1u64 < rlen && rb[pos + 1u64] == 10u8 {
+                    line_end = pos
+                    pos += 1
+                    break
+                }
+                fail std.Malformed { at: line_start }
+            }
+            if b < 32u8 || b == 127u8 {
+                fail std.Malformed { at: line_start }
+            }
+            pos += 1
+            line_end = pos
+        }
+        if pos < rlen && rb[pos] == 10u8 {
+            pos += 1
+        }
+        let kind_s = rb[line_start..t1]
+        let tl = line_end - ts
+        let name_s = rb[ns..t2]
+        let target_s = rb[ts..line_end]
+        let kind: u8 = if bytes_eq(kind_s, "app") {
+            0u8
+        } else if bytes_eq(kind_s, "cmd") {
+            1u8
+        } else if bytes_eq(kind_s, "file") {
+            2u8
+        } else {
+            fail std.Malformed { at: line_start }
+        }
+        if !has_terms {
+            continue
+        }
+        if use_bitmask && (entry_mask & q_mask) != q_mask {
+            continue
+        }
+        if score_terms_folded(mut m, qb, spans, name_s) is .Some(sc) {
+            let bias: i64 = if use_structural {
+                if kind == 0u8 || kind == 1u8 { 100 } else { 0 }
+            } else {
+                if kind == 0u8 { 100 } else if kind == 1u8 { 110 } else { 0 }
+            }
+            let sb: i64 = 0
+            if use_structural {
+                if starts_with_ci_bytes(name_s, qb) {
+                    sb = if nl == qb.len { 440 } else { 260 }
+                } else if single_term && qb.len >= 2u64 {
+                    init_scratch.clear()
+                    extract_initials_into(name_s, mut init_scratch)
+                    if qb.len <= init_scratch.len() {
+                        let ok = true
+                        let ii: u64 = 0
+                        while ii < qb.len {
+                            if qb[ii] != init_scratch[ii] {
+                                ok = false
+                                break
+                            }
+                            ii += 1
+                        }
+                        if ok {
+                            sb = if qb.len == init_scratch.len() { 440 } else { 320 }
+                        }
+                    }
+                }
+            }
+            let boost = lookup_boost(boosts, kind_s, name_s, target_s, mut id_scratch)
+            insert_stream_top_k(rb, mut top, StreamHit {
+                score: sc + bias + sb + boost,
+                kind: kind,
+                name_start: ns,
+                name_len: nl,
+                target_start: ts,
+                target_len: tl,
+            }, 8u64)
+        }
+    }
+
+    let out = std.bytes.Bytes.new()
+    let j: u64 = 0
+    while j < top.len() {
+        let h = top[j]
+        let name_s = rb[h.name_start..h.name_start + h.name_len]
+        let target_s = rb[h.target_start..h.target_start + h.target_len]
+        out.push_i64(h.score)
+        out.push_str("\t")
+        push_tsv_sanitized_bytes(mut out, name_s)
+        out.push_str("\t")
+        push_tsv_sanitized_bytes(mut out, target_s)
+        out.push_str("\t")
+        id_scratch.clear()
+        id_scratch.push_str(kind_prefix(h.kind))
+        id_scratch.push_byte(58u8)
+        if h.kind == 1u8 || h.target_len == 0u64 {
+            id_scratch.push_bytes(name_s)
+        } else {
+            id_scratch.push_bytes(target_s)
+        }
+        push_tsv_sanitized_bytes(mut out, id_scratch.view_of())
+        out.push_str("\n")
+        j += 1
     }
     out
 }
 
-priv fn make_entry_id(kind_s: str, name: str, target: str) -> str {
-    if kind_s == "cmd" || target.is_empty() {
-        "${kind_s}:${name}"
-    } else {
-        "${kind_s}:${target}"
-    }
-}
-
-priv fn push_entry(mut masks: Vec<u32>, mut entries: Vec<Entry>, kind: u8, kind_s: str, name: str, target: str, boosts: Map<str, i64>) {
-    let id = make_entry_id(kind_s, name, target)
-    let boost = boosts.lookup(id) ?? 0
-    masks.push(compute_entry_mask(name))
-    entries.push(Entry {
-        kind: kind,
-        id: id,
-        name: name.clone(),
-        target: target.clone(),
-        frecency_boost: boost,
-        initials: extract_initials(name),
-    })
-}
-
-priv fn load_corpus(path: str, boosts: Map<str, i64>) -> Index needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let entries = Vec.with_capacity<Entry>(2200)
-    let masks = Vec.with_capacity<u32>(2200)
-    let raw = std.sys.Fs.read_text(path)?
-    let lines = raw.lines()
-    let i: u64 = 0
-    while i < lines.len() {
-        let clean = lines[i]
-        if !clean.is_empty() {
-            let parts = clean.split("\t")
-            if parts.len() != 3u64 {
-                fail std.Malformed { at: i }
-            }
-            let kind_s = parts[0]
-            let name = parts[1]
-            let target = parts[2]
-            if name.is_empty() || has_control_byte(name) || has_control_byte(target) {
-                fail std.Malformed { at: i }
-            }
-            let kind: u8 = if kind_s == "app" {
-                0u8
-            } else if kind_s == "cmd" {
-                1u8
-            } else if kind_s == "file" {
-                2u8
-            } else {
-                fail std.Malformed { at: i }
-            }
-            push_entry(mut masks, mut entries, kind, kind_s, name, target, boosts)
-        }
-        i += 1
-    }
-    Index { masks: masks, entries: entries }
-}
-
-priv fn scan_app_dir(dir: str, mut seen: Set<str>, mut masks: Vec<u32>, mut entries: Vec<Entry>, boosts: Map<str, i64>) needs { std.sys.Fs } {
+priv fn scan_app_dir(
+    dir: str,
+    mut seen: Set<str>,
+    mut names: std.bytes.Bytes,
+    mut targets: std.bytes.Bytes,
+    mut initials: Vec<u8>,
+    mut hot: Vec<Entry>,
+    mut cold: Vec<Entry>,
+    boosts: BoostLookup,
+    mut id_scratch: std.bytes.Bytes,
+) needs { std.sys.Fs } {
     let list = try {
         std.sys.Fs.list(dir)?
     } catch {
@@ -530,70 +1461,96 @@ priv fn scan_app_dir(dir: str, mut seen: Set<str>, mut masks: Vec<u32>, mut entr
             let full = std.path.join(dir, item.name)
             if !has_control_byte(full) && !seen.contains(full) {
                 let _ = seen.insert(full.clone())
-                let stem = item.name[0u64..item.name.len() - 4u64].clone()
-                push_entry(mut masks, mut entries, 0u8, "app", stem, full, boosts)
+                let stem = item.name[0u64..item.name.len() - 4u64]
+                let boost = lookup_boost(boosts, "app", stem, full, mut id_scratch)
+                append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 0u8, stem, full, boost)
             }
         }
         i += 1
     }
 }
 
-priv fn load_live_index(home: str, boosts: Map<str, i64>) -> Index needs { std.sys.Fs } {
-    let entries = Vec.with_capacity<Entry>(256)
-    let masks = Vec.with_capacity<u32>(256)
-    let seen = Set.new<str>()
-    scan_app_dir("/Applications", mut seen, mut masks, mut entries, boosts)
-    scan_app_dir("/System/Applications", mut seen, mut masks, mut entries, boosts)
-    scan_app_dir("/System/Applications/Utilities", mut seen, mut masks, mut entries, boosts)
-    scan_app_dir("/Applications/Utilities", mut seen, mut masks, mut entries, boosts)
-    if !home.is_empty() {
-        scan_app_dir(std.path.join(home, "Applications"), mut seen, mut masks, mut entries, boosts)
-    }
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Left Half", "left half", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Right Half", "right half", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top Half", "top half", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom Half", "bottom half", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top-Left Quarter", "top left", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Top-Right Quarter", "top right", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom-Left Quarter", "bottom left", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Bottom-Right Quarter", "bottom right", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Left Third", "left third", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Center Third", "center third", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Right Third", "right third", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Center Two-Thirds", "center two thirds", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Maximize Window", "maximize", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Center Window", "center", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Next Display", "move to display", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Window: Previous Display", "move to previous display", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Close Window, Then Mission Control", "close window mission control", boosts)
-    push_entry(mut masks, mut entries, 1u8, "cmd", "Kill Process", "kill process cpu", boosts)
-    Index { masks: masks, entries: entries }
+priv fn push_cmd(
+    mut names: std.bytes.Bytes,
+    mut targets: std.bytes.Bytes,
+    mut initials: Vec<u8>,
+    mut hot: Vec<Entry>,
+    mut cold: Vec<Entry>,
+    name: str,
+    target: str,
+    boosts: BoostLookup,
+    mut id_scratch: std.bytes.Bytes,
+) {
+    let boost = lookup_boost(boosts, "cmd", name, target, mut id_scratch)
+    append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 1u8, name, target, boost)
 }
 
-priv fn hit_better(entries: Vec<Entry>, a: Hit, b: Hit) -> bool {
+priv fn load_live_index(home: str, boosts: BoostLookup) -> Index needs { std.sys.Fs } {
+    let names = std.bytes.Bytes.with_capacity(8192)
+    let targets = std.bytes.Bytes.with_capacity(16384)
+    let initials = Vec.with_capacity<u8>(1024)
+    let hot = Vec.with_capacity<Entry>(256)
+    let cold = Vec.with_capacity<Entry>(8)
+    let seen = Set.new<str>()
+    let id_scratch = std.bytes.Bytes.with_capacity(128)
+    scan_app_dir("/Applications", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/System/Applications", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/System/Applications/Utilities", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/Applications/Utilities", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    if !home.is_empty() {
+        scan_app_dir(std.path.join(home, "Applications"), mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    }
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Left Half", "left half", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Right Half", "right half", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top Half", "top half", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Bottom Half", "bottom half", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top-Left Quarter", "top left", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top-Right Quarter", "top right", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Bottom-Left Quarter", "bottom left", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Bottom-Right Quarter", "bottom right", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Left Third", "left third", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Center Third", "center third", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Right Third", "right third", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Center Two-Thirds", "center two thirds", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Maximize Window", "maximize", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Center Window", "center", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Next Display", "move to display", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Previous Display", "move to previous display", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Close Window, Then Mission Control", "close window mission control", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Kill Process", "kill process cpu", boosts, mut id_scratch)
+    finalize_index(move names, move targets, move initials, move hot, move cold)
+}
+
+@inline
+priv fn hit_better(index: Index, a: Hit, b: Hit) -> bool {
     if a.score != b.score {
         return a.score > b.score
     }
     if a.name_len != b.name_len {
         return a.name_len < b.name_len
     }
-    let ea = entries[a.idx]
-    let eb = entries[b.idx]
-    if ea.name != eb.name {
-        return str_lt(ea.name, eb.name)
+    let ea = index.entries[a.idx]
+    let eb = index.entries[b.idx]
+    let na = entry_name_slice(index, ea)
+    let nb = entry_name_slice(index, eb)
+    if !bytes_eq(na, nb) {
+        return bytes_lt(na, nb)
     }
-    if ea.target != eb.target {
-        return str_lt(ea.target, eb.target)
+    let ta = entry_target_slice(index, ea)
+    let tb = entry_target_slice(index, eb)
+    if !bytes_eq(ta, tb) {
+        return bytes_lt(ta, tb)
     }
-    str_lt(ea.id, eb.id)
+    ea.kind < eb.kind
 }
 
-priv fn insert_top_k(entries: Vec<Entry>, mut top: Vec<Hit>, hit: Hit, limit: u64) {
+@inline
+priv fn insert_top_k(index: Index, mut top: Vec<Hit>, hit: Hit, limit: u64) {
     if limit == 0u64 {
         return
     }
     let n = top.len()
-    if n == limit && !hit_better(entries, hit, top[n - 1u64]) {
+    if n == limit && !hit_better(index, hit, top[n - 1u64]) {
         return
     }
     if n < limit {
@@ -605,7 +1562,7 @@ priv fn insert_top_k(entries: Vec<Entry>, mut top: Vec<Hit>, hit: Hit, limit: u6
     while pos > 0u64 {
         let prev = top[pos - 1u64]
         let cur = top[pos]
-        if hit_better(entries, cur, prev) {
+        if hit_better(index, cur, prev) {
             top[pos - 1u64] = cur
             top[pos] = prev
             pos -= 1u64
@@ -639,7 +1596,8 @@ priv fn normalize_query(q: [u8], mut norm: std.bytes.Bytes, mut spans: Vec<Span>
     }
 }
 
-priv fn score_terms(mut m: fuzzy.Matcher, qb: [u8], spans: Vec<Span>, hay: str) -> Option<i64> {
+@inline
+priv fn score_terms_folded(mut m: fuzzy.Matcher, qb: [u8], spans: Vec<Span>, hay: [u8]) -> Option<i64> {
     let total: i64 = 0
     let ti: u64 = 0
     let n = spans.len()
@@ -655,30 +1613,970 @@ priv fn score_terms(mut m: fuzzy.Matcher, qb: [u8], spans: Vec<Span>, hay: str) 
     .Some(total)
 }
 
+@inline
+priv fn score_one_window(
+    mut m: fuzzy.Matcher,
+    term: [u8],
+    names: [u8],
+    start: u64,
+    len: u64,
+) -> Option<i64> {
+    let end = start + len
+    if len < 64u64 && start <= end && end <= names.len && start + 64u64 <= names.len {
+        m.score_ascii_window(term, names, start, end, .Fold, .Score)
+    } else {
+        m.score_only_folded(term, names[start..end], .Fold)
+    }
+}
+
+@inline
+priv fn score_terms_window(
+    mut m: fuzzy.Matcher,
+    qb: [u8],
+    spans: [Span],
+    names: [u8],
+    start: u64,
+    len: u64,
+) -> Option<i64> {
+    let end = start + len
+    let total: i64 = 0
+    let ti: u64 = 0
+    let n = spans.len
+    if len < 64u64 && start <= end && end <= names.len && start + 64u64 <= names.len {
+        while ti < n {
+            let sp = spans[ti]
+            if m.score_ascii_window(qb[sp.start..sp.end], names, start, end, .Fold, .Score) is .Some(sc) {
+                total += sc
+            } else {
+                return .None
+            }
+            ti += 1
+        }
+    } else {
+        let hay = names[start..end]
+        while ti < n {
+            let sp = spans[ti]
+            if m.score_only_folded(qb[sp.start..sp.end], hay, .Fold) is .Some(sc) {
+                total += sc
+            } else {
+                return .None
+            }
+            ti += 1
+        }
+    }
+    .Some(total)
+}
+
+@inline
+priv fn eval_struct_bonus(
+    qb: [u8],
+    single_term: bool,
+    q_packed: u64,
+    q_pack_mask: u64,
+    hay: [u8],
+    e: Entry,
+    initials_buf: [u8],
+) -> i64 {
+    if starts_with_ci_bytes(hay, qb) {
+        if hay.len == qb.len { 440 } else { 260 }
+    } else if single_term && initials_prefix_match_fast(qb, q_packed, q_pack_mask, e, initials_buf) {
+        if qb.len == e.initials_len.to_u64() { 440 } else { 320 }
+    } else {
+        0
+    }
+}
+
+@inline
+priv fn full_word_mask(w: u64, count: u64) -> u64 {
+    let base = w << 6u64
+    let rem = count - base
+    if rem >= 64u64 {
+        0xFFFFFFFFFFFFFFFFu64
+    } else {
+        (1u64 << rem) - 1u64
+    }
+}
+
+priv fn pick_rarest_two(mask: u64, freqs: [u32]) -> (u64, u64) {
+    let b1: u64 = 36u64
+    let f1: u32 = 0xFFFFFFFFu32
+    let b2: u64 = 36u64
+    let f2: u32 = 0xFFFFFFFFu32
+    let cm = mask
+    while cm != 0u64 {
+        let b = cm.trailing_zeros()
+        cm &= cm - 1u64
+        let f = freqs[b]
+        if f < f1 {
+            b2 = b1
+            f2 = f1
+            b1 = b
+            f1 = f
+        } else if f < f2 {
+            b2 = b
+            f2 = f
+        }
+    }
+    (b1, b2)
+}
+
+@inline
+priv fn can_cold_beat_worst(index: Index, worst: Hit, tier_ub: i64, next_idx: u64) -> bool {
+    if tier_ub > worst.score {
+        return true
+    }
+    if tier_ub < worst.score {
+        return false
+    }
+    if worst.idx >= index.hot_count {
+        return next_idx < worst.idx
+    }
+    let e_next = index.entries[next_idx]
+    let nl_next = e_next.name_len.to_u64()
+    if nl_next != worst.name_len {
+        return nl_next < worst.name_len
+    }
+    hit_better(index, Hit { score: tier_ub, idx: next_idx, name_len: nl_next }, worst)
+}
+
+priv fn score_cold_bits_single(
+    index: Index,
+    qb: [u8],
+    q_packed: u64,
+    q_pack_mask: u64,
+    query_is_ascii: bool,
+    max_fuzzy: i64,
+    limit: u64,
+    names: [u8],
+    initials_buf: [u8],
+    base_idx: u64,
+    bits_in: u64,
+    mut m: fuzzy.Matcher,
+    mut out: Vec<Hit>,
+) {
+    let bits = bits_in
+    while bits != 0u64 {
+        let off = bits.trailing_zeros()
+        bits &= bits - 1u64
+        let idx = base_idx + off
+        let e = index.entries[idx]
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        let hay = names[ns..ns + nl]
+        let sb = eval_struct_bonus(qb, true, q_packed, q_pack_mask, hay, e, initials_buf)
+        if query_is_ascii && out.len() == limit && (sb + max_fuzzy) < out[limit - 1u64].score {
+            continue
+        }
+        if score_one_window(mut m, qb, names, ns, nl) is .Some(sc) {
+            insert_top_k(index, mut out, Hit { score: sc + sb, idx: idx, name_len: nl }, limit)
+        }
+    }
+}
+
+priv fn score_cold_bits_nobonus(
+    index: Index,
+    qb: [u8],
+    tier_ub: i64,
+    limit: u64,
+    names: [u8],
+    base_idx: u64,
+    bits_in: u64,
+    mut m: fuzzy.Matcher,
+    mut out: Vec<Hit>,
+) -> bool {
+    let bits = bits_in
+    while bits != 0u64 {
+        let off = bits.trailing_zeros()
+        bits &= bits - 1u64
+        let idx = base_idx + off
+        if out.len() == limit && !can_cold_beat_worst(index, out[limit - 1u64], tier_ub, idx) {
+            return true
+        }
+        let e = index.entries[idx]
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        if score_one_window(mut m, qb, names, ns, nl) is .Some(sc) {
+            insert_top_k(index, mut out, Hit { score: sc, idx: idx, name_len: nl }, limit)
+        }
+    }
+    false
+}
+
+priv fn score_hot_bits(
+    index: Index,
+    qb: [u8],
+    spans: [Span],
+    single_term: bool,
+    query_is_ascii: bool,
+    q_packed: u64,
+    q_pack_mask: u64,
+    max_fuzzy: i64,
+    limit: u64,
+    names: [u8],
+    initials_buf: [u8],
+    base_idx: u64,
+    bits_in: u64,
+    mut m: fuzzy.Matcher,
+    mut out: Vec<Hit>,
+) {
+    let bits = bits_in
+    while bits != 0u64 {
+        let off = bits.trailing_zeros()
+        bits &= bits - 1u64
+        let idx = base_idx + off
+        let e = index.entries[idx]
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        let hay = names[ns..ns + nl]
+        let bias: i64 = if e.kind == 0u8 || e.kind == 1u8 { 100 } else { 0 }
+        let sb = eval_struct_bonus(qb, single_term, q_packed, q_pack_mask, hay, e, initials_buf)
+        let base_sc = bias + sb + e.frecency_boost
+        if query_is_ascii && e.is_ascii == 1u8 && out.len() == limit && (base_sc + max_fuzzy) < out[limit - 1u64].score {
+            continue
+        }
+        if score_terms_window(mut m, qb, spans, names, ns, nl) is .Some(sc) {
+            insert_top_k(index, mut out, Hit { score: sc + base_sc, idx: idx, name_len: nl }, limit)
+        }
+    }
+}
+
+priv fn intersect_word_char(
+    w: u64,
+    words: u64,
+    count: u64,
+    chars: [u64],
+    dups: [u64],
+    r1: u64,
+    r2: u64,
+    r1_off: u64,
+    r2_off: u64,
+    rest_mask: u64,
+    dup_mask: u64,
+) -> u64 {
+    let bits = if r1 < 36u64 {
+        let b0 = chars[r1_off + w]
+        if r2 < 36u64 { b0 & chars[r2_off + w] } else { b0 }
+    } else {
+        full_word_mask(w, count)
+    }
+    let cm = rest_mask
+    while cm != 0u64 && bits != 0u64 {
+        let b = cm.trailing_zeros()
+        cm &= cm - 1u64
+        bits &= chars[b * words + w]
+    }
+    let dm = dup_mask
+    while dm != 0u64 && bits != 0u64 {
+        let b = dm.trailing_zeros()
+        dm &= dm - 1u64
+        bits &= dups[b * words + w]
+    }
+    bits
+}
+
+@inline
+priv fn intersect_word_ord(
+    w: u64,
+    words: u64,
+    count: u64,
+    ord: [u64],
+    chars: [u64],
+    pairs: [u64],
+    i1: u64,
+    i2: u64,
+    p1_off: u64,
+    p2_off: u64,
+    p3_off: u64,
+    single_mask: u64,
+) -> u64 {
+    let plen = pairs.len
+    if single_mask == 0u64 {
+        if plen == 1u64 {
+            return ord[p1_off + w]
+        }
+        if plen == 2u64 {
+            return ord[p1_off + w] & ord[p2_off + w]
+        }
+        if plen == 3u64 {
+            return ord[p1_off + w] & ord[p2_off + w] & ord[p3_off + w]
+        }
+    }
+    let bits = if plen > 0u64 {
+        let b0 = ord[p1_off + w]
+        if i2 < plen { b0 & ord[p2_off + w] } else { b0 }
+    } else if single_mask != 0u64 {
+        let sb0 = single_mask.trailing_zeros()
+        chars[sb0 * words + w]
+    } else {
+        full_word_mask(w, count)
+    }
+    let pi: u64 = 0
+    while pi < plen && bits != 0u64 {
+        if pi != i1 && pi != i2 {
+            bits &= ord[pairs[pi] * words + w]
+        }
+        pi += 1
+    }
+    let sm = single_mask
+    while sm != 0u64 && bits != 0u64 {
+        let b = sm.trailing_zeros()
+        sm &= sm - 1u64
+        bits &= chars[b * words + w]
+    }
+    bits
+}
+
+priv fn score_cold_csr_struct(
+    index: Index,
+    qb: [u8],
+    spans: [Span],
+    single_term: bool,
+    q_packed: u64,
+    q_pack_mask: u64,
+    max_fuzzy: i64,
+    limit: u64,
+    names: [u8],
+    initials_buf: [u8],
+    b0: u64,
+    b1: u64,
+    mut m: fuzzy.Matcher,
+    mut out: Vec<Hit>,
+) {
+    let p2 = b0 * 36u64 + b1
+    let pref_start = index.cold_pref2_off[p2].to_u64()
+    let pref_end = index.cold_pref2_off[p2 + 1u64].to_u64()
+    let pref_idx = index.cold_pref2_idx.view_of()
+    let pi = pref_start
+    while pi < pref_end {
+        let idx = pref_idx[pi].to_u64()
+        let e = index.entries[idx]
+        let nl = e.name_len.to_u64()
+        let cutoff = out[limit - 1u64].score
+        if cutoff > max_fuzzy + 260 && nl > qb.len {
+            break
+        }
+        if nl >= qb.len {
+            let ns = e.name_start.to_u64()
+            let hay = names[ns..ns + nl]
+            if starts_with_ci_bytes(hay, qb) {
+                let sb: i64 = if nl == qb.len { 440 } else { 260 }
+                if (sb + max_fuzzy) >= cutoff {
+                    if score_terms_window(mut m, qb, spans, names, ns, nl) is .Some(sc) {
+                        insert_top_k(index, mut out, Hit { score: sc + sb, idx: idx, name_len: nl }, limit)
+                    }
+                }
+            }
+        }
+        pi += 1
+    }
+    if !single_term {
+        return
+    }
+    let init_start = index.cold_init2_off[p2].to_u64()
+    let init_end = index.cold_init2_off[p2 + 1u64].to_u64()
+    let init_idx = index.cold_init2_idx.view_of()
+    let ii = init_start
+    while ii < init_end {
+        let idx = init_idx[ii].to_u64()
+        let e = index.entries[idx]
+        let ilen = e.initials_len.to_u64()
+        let cutoff = out[limit - 1u64].score
+        if ilen >= qb.len {
+            let sb: i64 = if ilen == qb.len { 440 } else { 320 }
+            if (sb + max_fuzzy) >= cutoff && initials_prefix_match_fast(qb, q_packed, q_pack_mask, e, initials_buf) {
+                let ns = e.name_start.to_u64()
+                let nl = e.name_len.to_u64()
+                let hay = names[ns..ns + nl]
+                if !starts_with_ci_bytes(hay, qb) {
+                    if score_one_window(mut m, qb, names, ns, nl) is .Some(sc) {
+                        insert_top_k(index, mut out, Hit { score: sc + sb, idx: idx, name_len: nl }, limit)
+                    }
+                }
+            }
+        }
+        ii += 1
+    }
+}
+
+priv fn query_index_v4(
+    index: Index,
+    qb: [u8],
+    spans: [Span],
+    limit: u64,
+    mut m: fuzzy.Matcher,
+    mut scratch: V4Work,
+    mut out: Vec<Hit>,
+) {
+    let single_term = spans.len == 1u64
+    let query_is_ascii = is_ascii_bytes(qb)
+    let q_packed = pack_query_u64(qb)
+    let q_pack_mask = if qb.len >= 8u64 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << (qb.len * 8u64)) - 1u64 }
+
+    scratch.pairs.clear()
+    let single_char_mask: u64 = 0u64
+    let q_char_mask: u64 = 0u64
+    let q_dup_mask: u64 = 0u64
+    let all_alnum = true
+    let max_fuzzy: i64 = 0
+    let ti: u64 = 0
+    while ti < spans.len {
+        let sp = spans[ti]
+        max_fuzzy += 4 + 28 * (sp.end - sp.start).to_i64()
+        scratch.term_b.clear()
+        let term_seen: u64 = 0u64
+        let k = sp.start
+        let need_tb = sp.end - sp.start
+        if need_tb > 0u64 {
+            scratch.term_b.reserve(need_tb)
+        }
+        while k < sp.end {
+            let b = alnum_bucket(qb[k])
+            if b < 36u64 {
+                if scratch.term_b.len() < 32u64 {
+                    scratch.term_b.push(b)
+                }
+                let bbit = 1u64 << b
+                if (term_seen & bbit) != 0u64 {
+                    q_dup_mask |= bbit
+                } else {
+                    term_seen |= bbit
+                    q_char_mask |= bbit
+                }
+            } else {
+                all_alnum = false
+            }
+            k += 1
+        }
+        let tblen = scratch.term_b.len()
+        if tblen == 1u64 {
+            single_char_mask |= 1u64 << scratch.term_b[0]
+        } else if tblen == 2u64 {
+            scratch.pairs.reserve(1u64)
+            if scratch.pairs.len() < 12u64 {
+                scratch.pairs.push(scratch.term_b[0] * 36u64 + scratch.term_b[1])
+            }
+        } else if tblen == 3u64 {
+            scratch.pairs.reserve(3u64)
+            let p01 = scratch.term_b[0] * 36u64 + scratch.term_b[1]
+            let p12 = scratch.term_b[1] * 36u64 + scratch.term_b[2]
+            let p02 = scratch.term_b[0] * 36u64 + scratch.term_b[2]
+            if scratch.pairs.len() < 12u64 { scratch.pairs.push(p01) }
+            if p12 != p01 && scratch.pairs.len() < 12u64 { scratch.pairs.push(p12) }
+            if p02 != p01 && p02 != p12 && scratch.pairs.len() < 12u64 { scratch.pairs.push(p02) }
+        } else if tblen >= 4u64 {
+            let max_per = if single_term { 10u64 } else { 5u64 }
+            scratch.pairs.reserve(max_per)
+            let added: u64 = 0u64
+            let adj_lim = if single_term {
+                if tblen - 1u64 < 5u64 { tblen - 1u64 } else { 5u64 }
+            } else {
+                if tblen - 1u64 < 3u64 { tblen - 1u64 } else { 3u64 }
+            }
+            let ai: u64 = 0u64
+            while ai < adj_lim && scratch.pairs.len() < 12u64 {
+                scratch.pairs.push(scratch.term_b[ai] * 36u64 + scratch.term_b[ai + 1u64])
+                added += 1
+                ai += 1
+            }
+            let last_b = scratch.term_b[tblen - 1u64]
+            if added < max_per && scratch.pairs.len() < 12u64 {
+                scratch.pairs.push(scratch.term_b[0] * 36u64 + last_b)
+                added += 1
+            }
+            if added < max_per && scratch.pairs.len() < 12u64 {
+                scratch.pairs.push(scratch.term_b[1] * 36u64 + last_b)
+                added += 1
+            }
+            if single_term && added < max_per && scratch.pairs.len() < 12u64 {
+                scratch.pairs.push(scratch.term_b[0] * 36u64 + scratch.term_b[2])
+                added += 1
+            }
+            let dm_t = q_dup_mask
+            while single_term && dm_t != 0u64 && added < max_per && scratch.pairs.len() < 12u64 {
+                let db = dm_t.trailing_zeros()
+                dm_t &= dm_t - 1u64
+                scratch.pairs.push(db * 36u64 + db)
+                added += 1
+            }
+        }
+        ti += 1
+    }
+
+    let names = index.names.view_of()
+    let initials_buf = index.initials.view_of()
+    let pairs_v = scratch.pairs.view_of()
+    let plen = pairs_v.len
+
+    let hw = index.hot_words
+    if hw > 0u64 {
+        let hot_char = index.hot_char.view_of()
+        if index.hot_has_ord {
+            let hot_ord = index.hot_ord.view_of()
+            let hot_ord_super = index.hot_ord_super.view_of()
+            let hot_char_super = index.hot_char_super.view_of()
+            let hot_ord_freq = index.hot_ord_freq.view_of()
+            let hot_active = low_bits_mask(hw)
+            let hp1: u64 = 0u64
+            let hf1: u32 = 0xFFFFFFFFu32
+            let hp2: u64 = 0xFFFFFFFFu64
+            let hf2: u32 = 0xFFFFFFFFu32
+            let pi: u64 = 0
+            while pi < plen && hot_active != 0u64 {
+                let p = pairs_v[pi]
+                hot_active &= hot_ord_super[p]
+                if plen > 3u64 {
+                    let f = hot_ord_freq[p]
+                    if f < hf1 {
+                        hp2 = hp1; hf2 = hf1; hp1 = pi; hf1 = f
+                    } else if f < hf2 {
+                        hp2 = pi; hf2 = f
+                    }
+                }
+                pi += 1
+            }
+            let sm = single_char_mask
+            while sm != 0u64 && hot_active != 0u64 {
+                let b = sm.trailing_zeros()
+                sm &= sm - 1u64
+                hot_active &= hot_char_super[b]
+            }
+            if hot_active != 0u64 {
+                if plen <= 3u64 {
+                    hp1 = 0u64
+                    hp2 = if plen >= 2u64 { 1u64 } else { 0xFFFFFFFFu64 }
+                }
+                let hp1_off = if plen > 0u64 { pairs_v[hp1] * hw } else { 0u64 }
+                let hp2_off = if hp2 < plen { pairs_v[hp2] * hw } else { 0u64 }
+                let hp3_off = if plen == 3u64 { pairs_v[2] * hw } else { 0u64 }
+                while hot_active != 0u64 {
+                    let w = hot_active.trailing_zeros()
+                    hot_active &= hot_active - 1u64
+                    let bits = intersect_word_ord(w, hw, index.hot_count, hot_ord, hot_char, pairs_v, hp1, hp2, hp1_off, hp2_off, hp3_off, single_char_mask)
+                    if bits != 0u64 {
+                        score_hot_bits(index, qb, spans, single_term, query_is_ascii, q_packed, q_pack_mask, max_fuzzy, limit, names, initials_buf, w << 6u64, bits, mut m, mut out)
+                    }
+                }
+            }
+        } else {
+            let hot_dup = index.hot_dup.view_of()
+            let (hr1, hr2) = pick_rarest_two(q_char_mask, index.hot_freq.view_of())
+            let hr_rest = q_char_mask & ~(if hr1 < 36u64 { 1u64 << hr1 } else { 0u64 }) & ~(if hr2 < 36u64 { 1u64 << hr2 } else { 0u64 })
+            let hr1_off = hr1 * hw
+            let hr2_off = hr2 * hw
+            let w: u64 = 0
+            while w < hw {
+                let bits = intersect_word_char(w, hw, index.hot_count, hot_char, hot_dup, hr1, hr2, hr1_off, hr2_off, hr_rest, q_dup_mask)
+                if bits != 0u64 {
+                    score_hot_bits(index, qb, spans, single_term, query_is_ascii, q_packed, q_pack_mask, max_fuzzy, limit, names, initials_buf, w << 6u64, bits, mut m, mut out)
+                }
+                w += 1
+            }
+        }
+    }
+
+    let cw = index.cold_words
+    if cw == 0u64 {
+        return
+    }
+    if !query_is_ascii && fuzzy.requires_non_ascii(qb, .Fold) {
+        return
+    }
+    let lead_only = false
+    if query_is_ascii && out.len() == limit {
+        let cutoff = out[limit - 1u64].score
+        if cutoff > max_fuzzy + 440 {
+            return
+        }
+        if cutoff > max_fuzzy {
+            if qb.len >= 2u64 {
+                let b0 = alnum_bucket(qb[0])
+                let b1 = alnum_bucket(qb[1])
+                if b0 < 36u64 && b1 < 36u64 {
+                    score_cold_csr_struct(index, qb, spans, single_term, q_packed, q_pack_mask, max_fuzzy, limit, names, initials_buf, b0, b1, mut m, mut out)
+                    return
+                }
+            }
+            lead_only = true
+        }
+    }
+
+    let lead_bucket = alnum_bucket(qb[0])
+    let cold_char = index.cold_char.view_of()
+    let cold_lead = index.cold_lead.view_of()
+    let hot_off = index.hot_count
+    let lead_off = lead_bucket * cw
+
+    if index.cold_has_ord {
+        let cold_ord = index.cold_ord.view_of()
+        let cold_ord_super = index.cold_ord_super.view_of()
+        let cold_char_super = index.cold_char_super.view_of()
+        let cold_ord_freq = index.cold_ord_freq.view_of()
+        let cold_active = low_bits_mask(cw)
+        if lead_only {
+            cold_active &= index.cold_lead_super[lead_bucket]
+        }
+        let cp1: u64 = 0u64
+        let cf1: u32 = 0xFFFFFFFFu32
+        let cp2: u64 = 0xFFFFFFFFu64
+        let cf2: u32 = 0xFFFFFFFFu32
+        let pi: u64 = 0
+        while pi < plen && cold_active != 0u64 {
+            let p = pairs_v[pi]
+            cold_active &= cold_ord_super[p]
+            if plen > 3u64 {
+                let f = cold_ord_freq[p]
+                if f < cf1 {
+                    cp2 = cp1; cf2 = cf1; cp1 = pi; cf1 = f
+                } else if f < cf2 {
+                    cp2 = pi; cf2 = f
+                }
+            }
+            pi += 1
+        }
+        let sm = single_char_mask
+        while sm != 0u64 && cold_active != 0u64 {
+            let b = sm.trailing_zeros()
+            sm &= sm - 1u64
+            cold_active &= cold_char_super[b]
+        }
+        if cold_active == 0u64 {
+            return
+        }
+
+        if plen <= 3u64 {
+            cp1 = 0u64
+            cp2 = if plen >= 2u64 { 1u64 } else { 0xFFFFFFFFu64 }
+        }
+        let cp1_off = if plen > 0u64 { pairs_v[cp1] * cw } else { 0u64 }
+        let cp2_off = if cp2 < plen { pairs_v[cp2] * cw } else { 0u64 }
+        let cp3_off = if plen == 3u64 { pairs_v[2] * cw } else { 0u64 }
+
+        if !single_term {
+            scratch.cands.clear()
+            let act = cold_active
+            while act != 0u64 {
+                let cw_i = act.trailing_zeros()
+                act &= act - 1u64
+                let bits = intersect_word_ord(cw_i, cw, index.cold_count, cold_ord, cold_char, pairs_v, cp1, cp2, cp1_off, cp2_off, cp3_off, single_char_mask)
+                if lead_only {
+                    bits &= cold_lead[lead_off + cw_i]
+                }
+                if bits != 0u64 {
+                    scratch.cands.reserve(bits.popcount())
+                    let base_idx = hot_off + (cw_i << 6u64)
+                    while bits != 0u64 {
+                        let off = bits.trailing_zeros()
+                        bits &= bits - 1u64
+                        scratch.cands.push(base_idx + off)
+                    }
+                }
+            }
+            let n_cands = scratch.cands.len()
+            if n_cands == 0u64 {
+                return
+            }
+            if n_cands <= 4u64 {
+                let ci: u64 = 0
+                while ci < n_cands {
+                    let idx = scratch.cands[ci]
+                    let e = index.entries[idx]
+                    let ns = e.name_start.to_u64()
+                    let nl = e.name_len.to_u64()
+                    if score_terms_window(mut m, qb, spans, names, ns, nl) is .Some(sc) {
+                        let sb = eval_struct_bonus(qb, false, q_packed, q_pack_mask, names[ns..ns + nl], e, initials_buf)
+                        insert_top_k(index, mut out, Hit { score: sc + sb, idx: idx, name_len: nl }, limit)
+                    }
+                    ci += 1
+                }
+                return
+            }
+            scratch.scores.clear()
+            scratch.alive.clear()
+            scratch.scores.reserve(n_cands)
+            scratch.alive.reserve(n_cands)
+            let sp0 = spans[0]
+            let t0_slice = qb[sp0.start..sp0.end]
+            let ci: u64 = 0
+            while ci < n_cands {
+                let idx = scratch.cands[ci]
+                let e = index.entries[idx]
+                if score_one_window(mut m, t0_slice, names, e.name_start.to_u64(), e.name_len.to_u64()) is .Some(sc) {
+                    scratch.scores.push(sc)
+                    scratch.alive.push(idx)
+                }
+                ci += 1
+            }
+            let s_i: u64 = 1
+            while s_i < spans.len && !scratch.alive.is_empty() {
+                let sp = spans[s_i]
+                let ts = qb[sp.start..sp.end]
+                let write_i: u64 = 0
+                let r_i: u64 = 0
+                while r_i < scratch.alive.len() {
+                    let idx = scratch.alive[r_i]
+                    let e = index.entries[idx]
+                    if score_one_window(mut m, ts, names, e.name_start.to_u64(), e.name_len.to_u64()) is .Some(sc) {
+                        scratch.alive[write_i] = idx
+                        scratch.scores[write_i] = scratch.scores[r_i] + sc
+                        write_i += 1
+                    }
+                    r_i += 1
+                }
+                scratch.alive.truncate(write_i)
+                scratch.scores.truncate(write_i)
+                s_i += 1
+            }
+            let fi: u64 = 0
+            while fi < scratch.alive.len() {
+                let idx = scratch.alive[fi]
+                let e = index.entries[idx]
+                let ns = e.name_start.to_u64()
+                let nl = e.name_len.to_u64()
+                let sb = eval_struct_bonus(qb, false, q_packed, q_pack_mask, names[ns..ns + nl], e, initials_buf)
+                insert_top_k(index, mut out, Hit { score: scratch.scores[fi] + sb, idx: idx, name_len: nl }, limit)
+                fi += 1
+            }
+            return
+        }
+
+        let use_tiered_bnd = query_is_ascii && !lead_only && all_alnum && qb.len >= 2u64 && qb.len <= 4u64
+        if !use_tiered_bnd {
+            let act = cold_active
+            while act != 0u64 {
+                let cw_i = act.trailing_zeros()
+                act &= act - 1u64
+                let bits = intersect_word_ord(cw_i, cw, index.cold_count, cold_ord, cold_char, pairs_v, cp1, cp2, cp1_off, cp2_off, cp3_off, single_char_mask)
+                if lead_only {
+                    bits &= cold_lead[lead_off + cw_i]
+                }
+                if bits != 0u64 {
+                    score_cold_bits_single(index, qb, q_packed, q_pack_mask, query_is_ascii, max_fuzzy, limit, names, initials_buf, hot_off + (cw_i << 6u64), bits, mut m, mut out)
+                }
+            }
+            return
+        }
+
+        let nw = qb.len
+        let nw_i = nw.to_i64()
+        let zero_bnd_ub: i64 = 16 * nw_i - 3 * (nw_i - 1)
+        let lo_ub: i64 = zero_bnd_ub + index.cold_max_bnd_bonus * (nw_i - 1)
+        let all_bnd_ub: i64 = zero_bnd_ub + index.cold_max_bnd_bonus * nw_i
+
+        let cold_bnd = index.cold_bnd.view_of()
+        let cold_bnd_super = index.cold_bnd_super.view_of()
+        let cold_adj = index.cold_adj.view_of()
+        let cold_adj_super = index.cold_adj_super.view_of()
+
+        let b0 = alnum_bucket(qb[0])
+        let b1 = alnum_bucket(qb[1])
+        let b2 = if nw >= 3u64 { alnum_bucket(qb[2]) } else { 0u64 }
+        let b3 = if nw >= 4u64 { alnum_bucket(qb[3]) } else { 0u64 }
+        let bnd0_off = b0 * cw
+        let bnd1_off = b1 * cw
+        let bnd2_off = b2 * cw
+        let bnd3_off = b3 * cw
+
+        let a0_pair = b0 * 36u64 + b1
+        let a1_pair = if nw >= 3u64 { b1 * 36u64 + b2 } else { 0u64 }
+        let a2_pair = if nw >= 4u64 { b2 * 36u64 + b3 } else { 0u64 }
+        let a0_sup = cold_adj_super[a0_pair]
+        let a1_sup = if nw >= 3u64 { cold_adj_super[a1_pair] } else { 0u64 }
+        let a2_sup = if nw >= 4u64 { cold_adj_super[a2_pair] } else { 0u64 }
+        let any_adj_sup = (a0_sup | a1_sup | a2_sup) & cold_active
+        let lead_sup = index.cold_lead_super[lead_bucket] & cold_active
+        let all_bnd_sup = cold_bnd_super[b0] & cold_bnd_super[b1]
+        if nw >= 3u64 { all_bnd_sup &= cold_bnd_super[b2] }
+        if nw >= 4u64 { all_bnd_sup &= cold_bnd_super[b3] }
+        all_bnd_sup &= cold_active
+        let any_bnd_sup = cold_bnd_super[b0] | cold_bnd_super[b1]
+        if nw >= 3u64 { any_bnd_sup |= cold_bnd_super[b2] }
+        if nw >= 4u64 { any_bnd_sup |= cold_bnd_super[b3] }
+        any_bnd_sup &= cold_active
+
+        if (lead_sup | any_adj_sup | any_bnd_sup) == 0u64 {
+            if out.len() == limit && out[limit - 1u64].score > zero_bnd_ub {
+                return
+            }
+            let act = cold_active
+            while act != 0u64 {
+                let cw_i = act.trailing_zeros()
+                act &= act - 1u64
+                let bits = intersect_word_ord(cw_i, cw, index.cold_count, cold_ord, cold_char, pairs_v, cp1, cp2, cp1_off, cp2_off, cp3_off, single_char_mask)
+                if bits != 0u64 {
+                    if score_cold_bits_nobonus(index, qb, zero_bnd_ub, limit, names, hot_off + (cw_i << 6u64), bits, mut m, mut out) {
+                        return
+                    }
+                }
+            }
+            return
+        }
+
+        let a0_off = a0_pair * cw
+        let a1_off = a1_pair * cw
+        let a2_off = a2_pair * cw
+
+        let rem1_act: u64 = 0u64
+        let rem2_act: u64 = 0u64
+        let act = cold_active
+        while act != 0u64 {
+            let cw_i = act.trailing_zeros()
+            act &= act - 1u64
+            let bits = intersect_word_ord(cw_i, cw, index.cold_count, cold_ord, cold_char, pairs_v, cp1, cp2, cp1_off, cp2_off, cp3_off, single_char_mask)
+            if bits != 0u64 {
+                let wbit = 1u64 << cw_i
+                let t0_mask: u64 = 0u64
+                if (lead_sup & wbit) != 0u64 {
+                    t0_mask |= cold_lead[lead_off + cw_i]
+                }
+                if (any_adj_sup & wbit) != 0u64 {
+                    if (a0_sup & wbit) != 0u64 { t0_mask |= cold_adj[a0_off + cw_i] }
+                    if nw >= 3u64 && (a1_sup & wbit) != 0u64 { t0_mask |= cold_adj[a1_off + cw_i] }
+                    if nw >= 4u64 && (a2_sup & wbit) != 0u64 { t0_mask |= cold_adj[a2_off + cw_i] }
+                }
+                let t0_bits = bits & t0_mask
+                let rest = bits & ~t0_bits
+                if rest != 0u64 {
+                    let t1_bits: u64 = 0u64
+                    if (all_bnd_sup & wbit) != 0u64 {
+                        let all_bnd = cold_bnd[bnd0_off + cw_i] & cold_bnd[bnd1_off + cw_i]
+                        if nw >= 3u64 { all_bnd &= cold_bnd[bnd2_off + cw_i] }
+                        if nw >= 4u64 { all_bnd &= cold_bnd[bnd3_off + cw_i] }
+                        t1_bits = rest & all_bnd
+                    }
+                    let t2_bits = rest & ~t1_bits
+                    if t1_bits != 0u64 {
+                        scratch.rem1[cw_i] = t1_bits
+                        rem1_act |= wbit
+                    }
+                    if t2_bits != 0u64 {
+                        scratch.rem2[cw_i] = t2_bits
+                        rem2_act |= wbit
+                    }
+                }
+                if t0_bits != 0u64 {
+                    score_cold_bits_single(index, qb, q_packed, q_pack_mask, true, max_fuzzy, limit, names, initials_buf, hot_off + (cw_i << 6u64), t0_bits, mut m, mut out)
+                }
+            }
+        }
+
+        if rem1_act != 0u64 {
+            if !(out.len() == limit && out[limit - 1u64].score > all_bnd_ub) {
+                let r1 = rem1_act
+                while r1 != 0u64 {
+                    let cw_j = r1.trailing_zeros()
+                    r1 &= r1 - 1u64
+                    if score_cold_bits_nobonus(index, qb, all_bnd_ub, limit, names, hot_off + (cw_j << 6u64), scratch.rem1[cw_j], mut m, mut out) {
+                        break
+                    }
+                }
+            }
+        }
+
+        if rem2_act == 0u64 {
+            return
+        }
+        if out.len() == limit && out[limit - 1u64].score > lo_ub {
+            return
+        }
+
+        let rem3_act: u64 = 0u64
+        let r2 = rem2_act
+        let mid_stopped = false
+        while r2 != 0u64 {
+            let cw_j = r2.trailing_zeros()
+            r2 &= r2 - 1u64
+            let bits = scratch.rem2[cw_j]
+            let wbit = 1u64 << cw_j
+            let mid_bits: u64 = 0u64
+            if (any_bnd_sup & wbit) != 0u64 {
+                let any_bnd = cold_bnd[bnd0_off + cw_j] | cold_bnd[bnd1_off + cw_j]
+                if nw >= 3u64 { any_bnd |= cold_bnd[bnd2_off + cw_j] }
+                if nw >= 4u64 { any_bnd |= cold_bnd[bnd3_off + cw_j] }
+                mid_bits = bits & any_bnd
+            }
+            let tail_bits = bits & ~mid_bits
+            if tail_bits != 0u64 {
+                scratch.rem3[cw_j] = tail_bits
+                rem3_act |= wbit
+            }
+            if !mid_stopped && mid_bits != 0u64 {
+                if score_cold_bits_nobonus(index, qb, lo_ub, limit, names, hot_off + (cw_j << 6u64), mid_bits, mut m, mut out) {
+                    if out[limit - 1u64].score > zero_bnd_ub {
+                        return
+                    }
+                    mid_stopped = true
+                }
+            }
+        }
+
+        if rem3_act == 0u64 {
+            return
+        }
+        if out.len() == limit && out[limit - 1u64].score > zero_bnd_ub {
+            return
+        }
+
+        let r3 = rem3_act
+        while r3 != 0u64 {
+            let cw_k = r3.trailing_zeros()
+            r3 &= r3 - 1u64
+            if score_cold_bits_nobonus(index, qb, zero_bnd_ub, limit, names, hot_off + (cw_k << 6u64), scratch.rem3[cw_k], mut m, mut out) {
+                return
+            }
+        }
+        return
+    }
+
+    let cold_dup = index.cold_dup.view_of()
+    let (cr1, cr2) = pick_rarest_two(q_char_mask, index.cold_freq.view_of())
+    let cr_rest = q_char_mask & ~(if cr1 < 36u64 { 1u64 << cr1 } else { 0u64 }) & ~(if cr2 < 36u64 { 1u64 << cr2 } else { 0u64 })
+    let cr1_off = cr1 * cw
+    let cr2_off = cr2 * cw
+
+    let cw_i: u64 = 0
+    while cw_i < cw {
+        let bits = intersect_word_char(cw_i, cw, index.cold_count, cold_char, cold_dup, cr1, cr2, cr1_off, cr2_off, cr_rest, q_dup_mask)
+        if lead_only {
+            bits &= cold_lead[lead_off + cw_i]
+        }
+        if bits != 0u64 {
+            score_hot_bits(index, qb, spans, single_term, query_is_ascii, q_packed, q_pack_mask, max_fuzzy, limit, names, initials_buf, hot_off + (cw_i << 6u64), bits, mut m, mut out)
+        }
+        cw_i += 1
+    }
+}
+
 pub fn query_index(
     index: Index,
     q: str,
     limit: u64,
     mode: u8,
     mut m: fuzzy.Matcher,
-    mut norm: std.bytes.Bytes,
-    mut spans: Vec<Span>,
+    mut scratch: QueryScratch,
     mut out: Vec<Hit>,
 ) {
     out.clear()
     if limit == 0u64 {
         return
     }
-    normalize_query(q, mut norm, mut spans)
-    if spans.is_empty() {
+    normalize_query(q, mut scratch.norm, mut scratch.spans)
+    if scratch.spans.is_empty() {
         return
     }
-    let qb = norm.view_of()
-    let single_term = spans.len() == 1u64
+    let qb = scratch.norm.view_of()
+    if mode >= 4u8 {
+        query_index_v4(index, qb, scratch.spans.view_of(), limit, mut m, mut scratch.work, mut out)
+        return
+    }
+    let single_term = scratch.spans.len() == 1u64
+    let q_packed = pack_query_u64(qb)
+    let q_pack_mask = if qb.len >= 8u64 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << (qb.len * 8u64)) - 1u64 }
     let use_bitmask = mode >= 3u8
     let use_structural = mode >= 1u8
     let q_mask = if use_bitmask { compute_mask(qb) } else { 0u32 }
     let masks = index.masks.view_of()
+    let names = index.names.view_of()
+    let initials_buf = index.initials.view_of()
     let i: u64 = 0
     let n = index.entries.len()
     while i < n {
@@ -687,28 +2585,22 @@ pub fn query_index(
             continue
         }
         let e = index.entries[i]
-        if score_terms(mut m, qb, spans, e.name) is .Some(sc) {
+        let ns = e.name_start.to_u64()
+        let nl = e.name_len.to_u64()
+        let hay = names[ns..ns + nl]
+        if score_terms_folded(mut m, qb, scratch.spans, hay) is .Some(sc) {
             let bias: i64 = if use_structural {
                 if e.kind == 0u8 || e.kind == 1u8 { 100 } else { 0 }
             } else {
                 if e.kind == 0u8 { 100 } else if e.kind == 1u8 { 110 } else { 0 }
             }
-            let struct_bonus: i64 = 0
-            if use_structural {
-                if starts_with_ci(e.name, qb) {
-                    struct_bonus += 260
-                    if e.name.len() == qb.len {
-                        struct_bonus += 180
-                    }
-                } else if single_term && initials_prefix_match(qb, e.initials) {
-                    struct_bonus += 320
-                    if qb.len == e.initials.len() {
-                        struct_bonus += 120
-                    }
-                }
+            let struct_bonus: i64 = if use_structural {
+                eval_struct_bonus(qb, single_term, q_packed, q_pack_mask, hay, e, initials_buf)
+            } else {
+                0
             }
             let total = sc + bias + struct_bonus + e.frecency_boost
-            insert_top_k(index.entries, mut out, Hit { score: total, idx: i, name_len: e.name.len() }, limit)
+            insert_top_k(index, mut out, Hit { score: total, idx: i, name_len: nl }, limit)
         }
         i += 1
     }
@@ -905,11 +2797,11 @@ pub fn parse_jsonl_query(line: str) -> JsonQuery fails { std.Malformed } {
     JsonQuery { id: id_val, query: query_val }
 }
 
-pub fn push_json_escaped(mut b: std.bytes.Bytes, s: str) {
+pub fn push_json_escaped_bytes(mut b: std.bytes.Bytes, s: [u8]) {
     let i: u64 = 0
-    let n = s.len()
+    let n = s.len
     while i < n {
-        let c = s.byte(i)
+        let c = s[i]
         if c == 34u8 {
             b.push_str("\\\"")
         } else if c == 92u8 {
@@ -935,11 +2827,15 @@ pub fn push_json_escaped(mut b: std.bytes.Bytes, s: str) {
     }
 }
 
-priv fn push_tsv_sanitized(mut b: std.bytes.Bytes, s: str) {
+pub fn push_json_escaped(mut b: std.bytes.Bytes, s: str) {
+    push_json_escaped_bytes(mut b, s)
+}
+
+priv fn push_tsv_sanitized_bytes(mut b: std.bytes.Bytes, s: [u8]) {
     let i: u64 = 0
-    let n = s.len()
+    let n = s.len
     while i < n {
-        let c = s.byte(i)
+        let c = s[i]
         if c < 32u8 || c == 127u8 {
             b.push_byte(32u8)
         } else {
@@ -962,25 +2858,26 @@ priv fn default_frecency_path(home: str) -> str {
 }
 
 priv fn usage_text() -> str {
-    "Usage:\n  bloodcast --ui [--background] [--frecency PATH]\n  bloodcast (--live | --corpus PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
+    "Usage:\n  bloodcast --ui [--background] [--frecency PATH]\n  bloodcast (--live | --corpus PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3|v4] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
 }
 
-priv fn default_entry_better(entries: Vec<Entry>, a: Hit, b: Hit) -> bool {
+priv fn default_entry_better(index: Index, a: Hit, b: Hit) -> bool {
     if a.score != b.score {
         return a.score > b.score
     }
-    let ea = entries[a.idx]
-    let eb = entries[b.idx]
+    let ea = index.entries[a.idx]
+    let eb = index.entries[b.idx]
     if ea.kind != eb.kind {
         return ea.kind < eb.kind
     }
-    if ea.name != eb.name {
-        return str_lt(ea.name, eb.name)
+    let na = entry_name_slice(index, ea)
+    let nb = entry_name_slice(index, eb)
+    if !bytes_eq(na, nb) {
+        return bytes_lt(na, nb)
     }
-    if ea.target != eb.target {
-        return str_lt(ea.target, eb.target)
-    }
-    str_lt(ea.id, eb.id)
+    let ta = entry_target_slice(index, ea)
+    let tb = entry_target_slice(index, eb)
+    bytes_lt(ta, tb)
 }
 
 pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
@@ -992,9 +2889,9 @@ pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
     let n = index.entries.len()
     while i < n {
         let e = index.entries[i]
-        let hit = Hit { score: e.frecency_boost, idx: i, name_len: e.name.len() }
+        let hit = Hit { score: e.frecency_boost, idx: i, name_len: e.name_len.to_u64() }
         let cur_n = top.len()
-        if cur_n < limit || default_entry_better(index.entries, hit, top[cur_n - 1u64]) {
+        if cur_n < limit || default_entry_better(index, hit, top[cur_n - 1u64]) {
             if cur_n < limit {
                 top.push(hit)
             } else {
@@ -1004,7 +2901,7 @@ pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
             while pos > 0u64 {
                 let prev = top[pos - 1u64]
                 let cur = top[pos]
-                if default_entry_better(index.entries, cur, prev) {
+                if default_entry_better(index, cur, prev) {
                     top[pos - 1u64] = cur
                     top[pos] = prev
                     pos -= 1u64
@@ -1023,7 +2920,7 @@ priv fn push_ui_hits(index: Index, top: Vec<Hit>) needs { MacUI } {
     while i < top.len() {
         let h = top[i]
         let e = index.entries[h.idx]
-        MacUI.push_result(e.kind, e.name, e.target, h.score)
+        MacUI.push_result(e.kind, entry_name_slice(index, e), entry_target_slice(index, e), h.score)
         i += 1
     }
     MacUI.render_results()
@@ -1031,7 +2928,7 @@ priv fn push_ui_hits(index: Index, top: Vec<Hit>) needs { MacUI } {
 
 priv fn load_ui_index(home: str, frec_path: str, allow_missing: bool, now_ts: u64) -> Index needs { std.sys.Fs } fails { FrecencyError } {
     let table = load_frecency_table(frec_path, allow_missing)?
-    let boosts = frecency_boost_map(table, now_ts)
+    let boosts = make_boost_lookup(table, now_ts)
     load_live_index(home, boosts)
 }
 
@@ -1057,8 +2954,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     }
 
     let m = fuzzy.Matcher.new(.Insensitive)
-    let norm = std.bytes.Bytes.with_capacity(64)
-    let spans = Vec.with_capacity<Span>(8)
+    let scratch = make_query_scratch()
     let top = Vec.with_capacity<Hit>(16)
     let qbuf = Vec.filled<u8>(512u64, 0u8)
 
@@ -1089,7 +2985,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 top_default_entries(index, 8u64, mut top)
                 push_ui_hits(index, top)
             } else {
-                query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
+                query_index(index, qstr, 8u64, 4u8, mut m, mut scratch, mut top)
                 push_ui_hits(index, top)
             }
         } else if ev.kind == 1u32 {
@@ -1097,21 +2993,23 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 top_default_entries(index, 8u64, mut top)
                 push_ui_hits(index, top)
             } else {
-                query_index(index, qstr, 8u64, 3u8, mut m, mut norm, mut spans, mut top)
+                query_index(index, qstr, 8u64, 4u8, mut m, mut scratch, mut top)
                 push_ui_hits(index, top)
             }
         } else if ev.kind == 2u32 {
             let ridx = ev.row_index.to_u64()
             if ridx < top.len() {
                 let entry_idx = top[ridx].idx
-                let act_kind = index.entries[entry_idx].kind
-                let act_id = index.entries[entry_idx].id.clone()
-                let act_target = index.entries[entry_idx].target.clone()
+                let e = index.entries[entry_idx]
+                let act_kind = e.kind
+                let act_id = make_entry_id_str(index, e)
+                let act_target = std.bytes.Bytes.with_capacity(e.target_len.to_u64())
+                act_target.push_bytes(entry_target_slice(index, e))
                 MacUI.hide()
                 let act_rc: i32 = if act_kind == 0u8 {
-                    MacUI.open_app(act_target)
+                    MacUI.open_app(act_target.view_of())
                 } else if act_kind == 1u8 {
-                    MacUI.run_window_cmd(act_target)
+                    MacUI.run_window_cmd(act_target.view_of())
                 } else {
                     -1
                 }
@@ -1165,7 +3063,7 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let record_id = ""
     let live_mode = false
     let has_mode = false
-    let mode: u8 = 3u8
+    let mode: u8 = 4u8
     let has_iters = false
     let iters: u64 = 50
     let has_now = false
@@ -1229,6 +3127,8 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 mode = 1u8
             } else if mv == "v3" {
                 mode = 3u8
+            } else if mv == "v4" {
+                mode = 4u8
             } else {
                 std.sys.Stdio.eprintln("Unknown mode: ${mv}")
                 return 2u8
@@ -1362,7 +3262,25 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             return 2u8
         }
     }
-    let boosts = frecency_boost_map(table, now_ts)
+    let boosts = make_boost_lookup(table, now_ts)
+
+    if has_query && has_corpus {
+        let out = try {
+            stream_single_query(corpus_path, boosts, single_query, mode)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read corpus: ${corpus_path}")
+                return 2u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("Invalid UTF-8 or malformed row in corpus: ${corpus_path}")
+                return 2u8
+            }
+        }
+        let _ = try { std.sys.Stdio.write_out(out.view_of())? } catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+
     let index = if live_mode {
         load_live_index(home, boosts)
     } else {
@@ -1381,24 +3299,26 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
 
     let m = fuzzy.Matcher.new(.Insensitive)
-    let norm = std.bytes.Bytes.with_capacity(64)
-    let spans = Vec.with_capacity<Span>(8)
+    let scratch = make_query_scratch()
     let top = Vec.with_capacity<Hit>(16)
 
     if has_query {
-        query_index(index, single_query, 8, mode, mut m, mut norm, mut spans, mut top)
+        query_index(index, single_query, 8, mode, mut m, mut scratch, mut top)
         let out = std.bytes.Bytes.new()
+        let id_buf = std.bytes.Bytes.with_capacity(64)
         let j: u64 = 0
         while j < top.len() {
             let h = top[j]
             let e = index.entries[h.idx]
             out.push_i64(h.score)
             out.push_str("\t")
-            push_tsv_sanitized(mut out, e.name)
+            push_tsv_sanitized_bytes(mut out, entry_name_slice(index, e))
             out.push_str("\t")
-            push_tsv_sanitized(mut out, e.target)
+            push_tsv_sanitized_bytes(mut out, entry_target_slice(index, e))
             out.push_str("\t")
-            push_tsv_sanitized(mut out, e.id)
+            id_buf.clear()
+            push_entry_id(mut id_buf, index, e)
+            push_tsv_sanitized_bytes(mut out, id_buf.view_of())
             out.push_str("\n")
             j += 1
         }
@@ -1420,6 +3340,7 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
     let qlines = qraw.lines()
     let out = std.bytes.Bytes.with_capacity(8192)
+    let id_buf = std.bytes.Bytes.with_capacity(64)
     let qi: u64 = 0
     while qi < qlines.len() {
         let clean = qlines[qi]
@@ -1434,12 +3355,12 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             }
             let qid = parsed.id
             let q = parsed.query
-            query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
-            query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
+            query_index(index, q, 8, mode, mut m, mut scratch, mut top)
+            query_index(index, q, 8, mode, mut m, mut scratch, mut top)
             let t0 = std.sys.Clock.now()
             let k: u64 = 0
             while k < iters {
-                query_index(index, q, 8, mode, mut m, mut norm, mut spans, mut top)
+                query_index(index, q, 8, mode, mut m, mut scratch, mut top)
                 k += 1
             }
             let t1 = std.sys.Clock.now()
@@ -1456,10 +3377,12 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 if j > 0u64 { out.push_str(",") }
                 let h = top[j]
                 let e = index.entries[h.idx]
+                id_buf.clear()
+                push_entry_id(mut id_buf, index, e)
                 out.push_str("{\"id\":\"")
-                push_json_escaped(mut out, e.id)
+                push_json_escaped_bytes(mut out, id_buf.view_of())
                 out.push_str("\",\"name\":\"")
-                push_json_escaped(mut out, e.name)
+                push_json_escaped_bytes(mut out, entry_name_slice(index, e))
                 out.push_str("\",\"score\":")
                 out.push_i64(h.score)
                 out.push_str("}")

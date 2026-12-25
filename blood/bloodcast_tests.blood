@@ -87,44 +87,49 @@ test "parse_jsonl_query accepts valid unicode and rejects malformed json" {
     }
 }
 
-test "extract_initials handles CamelCase all-caps words hyphens and skips Unicode" {
-    let btt = extract_initials("BetterTouchTool")
+test "extract_initials_into handles CamelCase all-caps words hyphens and skips Unicode" {
+    let btt = Vec.new<u8>()
+    extract_initials_into("BetterTouchTool", mut btt)
     assert btt.len() == 3u64
     assert btt[0] == 98u8
     assert btt[1] == 116u8
     assert btt[2] == 116u8
 
-    let lms = extract_initials("LM Studio")
+    let lms = Vec.new<u8>()
+    extract_initials_into("LM Studio", mut lms)
     assert lms.len() == 3u64
     assert lms[0] == 108u8
     assert lms[1] == 109u8
     assert lms[2] == 115u8
 
-    let pdfe = extract_initials("PDF Expert")
+    let pdfe = Vec.new<u8>()
+    extract_initials_into("PDF Expert", mut pdfe)
     assert pdfe.len() == 4u64
     assert pdfe[0] == 112u8
     assert pdfe[1] == 100u8
     assert pdfe[2] == 102u8
     assert pdfe[3] == 101u8
 
-    let ke = extract_initials("Karabiner-Elements")
+    let ke = Vec.new<u8>()
+    extract_initials_into("Karabiner-Elements", mut ke)
     assert ke.len() == 2u64
     assert ke[0] == 107u8
     assert ke[1] == 101u8
 
-    let uni = extract_initials("Caféine")
+    let uni = Vec.new<u8>()
+    extract_initials_into("Caféine", mut uni)
     assert uni.len() == 0u64
 }
 
 test "bitmask prefilter preserves ASCII and Unicode soundness" {
-    let em = compute_entry_mask("Google Chrome")
+    let em = compute_entry_mask_bytes("Google Chrome")
     let qm = compute_mask("gc")
     assert (em & qm) == qm
 
     let qm_miss = compute_mask("xz")
     assert (em & qm_miss) != qm_miss
 
-    let uni = compute_entry_mask("Café")
+    let uni = compute_entry_mask_bytes("Café")
     assert (uni & qm_miss) == qm_miss
 }
 
@@ -140,55 +145,158 @@ test "push_json_escaped encodes low control characters" {
     assert out == "a\\u0001\\\""
 }
 
-test "query_index handles mixed case whitespace normalization acronym frecency and literal syntax" {
-    let entries = Vec.new<Entry>()
-    let masks = Vec.new<u32>()
-    masks.push(compute_entry_mask("BetterTouchTool"))
-    entries.push(Entry { kind: 0u8, id: "app:/Applications/BetterTouchTool.app", name: "BetterTouchTool", target: "/Applications/BetterTouchTool.app", frecency_boost: 0, initials: extract_initials("BetterTouchTool") })
-    masks.push(compute_entry_mask("Window: Bottom Half"))
-    entries.push(Entry { kind: 1u8, id: "cmd:Window: Bottom Half", name: "Window: Bottom Half", target: "bottom half", frecency_boost: 0, initials: extract_initials("Window: Bottom Half") })
-    masks.push(compute_entry_mask("Chess"))
-    entries.push(Entry { kind: 0u8, id: "app:/Applications/Chess.app", name: "Chess", target: "/Applications/Chess.app", frecency_boost: 0, initials: extract_initials("Chess") })
-    masks.push(compute_entry_mask("Google Chrome"))
-    entries.push(Entry { kind: 0u8, id: "app:/Applications/Google Chrome.app", name: "Google Chrome", target: "/Applications/Google Chrome.app", frecency_boost: 400, initials: extract_initials("Google Chrome") })
-    let index = Index { masks: masks, entries: entries }
+test "query_index v4 matches v1 and v3 across case whitespace repeats unicode and syntax" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/data")?
+        let corpus = "app\tBetterTouchTool\t/Applications/BetterTouchTool.app\ncmd\tWindow: Bottom Half\tbottom half\napp\tChess\t/Applications/Chess.app\napp\tGoogle Chrome\t/Applications/Google Chrome.app\napp\tRustRover\t/Applications/RustRover.app\nfile\tcafé-menu-notes.md\t~/Documents/café-menu-notes.md\nfile\treport-alpha-0001.pdf\t~/Documents/report-alpha-0001.pdf\nfile\tretro-notes-0002.md\t~/Documents/retro-notes-0002.md\n"
+        std.sys.Fs.write("/data/corpus.tsv", std.bytes.of_str(corpus))?
+        let frec = "app:/Applications/Google Chrome.app\t120\t1798145000\n"
+        std.sys.Fs.write("/data/frec.tsv", std.bytes.of_str(frec))?
+        let table = load_frecency_table("/data/frec.tsv", false)?
+        let boosts = make_boost_lookup(table, 1798145000u64)
+        let index = load_corpus("/data/corpus.tsv", boosts)?
 
-    let m = fuzzy.Matcher.new(.Insensitive)
-    let norm = std.bytes.Bytes.with_capacity(64)
-    let spans = Vec.with_capacity<Span>(4)
-    let top = Vec.with_capacity<Hit>(8)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top1 = Vec.with_capacity<Hit>(8)
+        let top3 = Vec.with_capacity<Hit>(8)
+        let top4 = Vec.with_capacity<Hit>(8)
 
-    query_index(index, "btt", 8, 3u8, mut m, mut norm, mut spans, mut top)
-    assert top.len() >= 1u64
-    assert index.entries[top[0].idx].name == "BetterTouchTool"
+        let qs = Vec.new<str>()
+        qs.push("btt")
+        qs.push("Go   Chrome")
+        qs.push("go\tchrome")
+        qs.push("go google")
+        qs.push("rr")
+        qs.push("re")
+        qs.push("café")
+        qs.push("goo !z")
+        qs.push("!z")
+        let qi: u64 = 0
+        while qi < qs.len() {
+            query_index(index, qs[qi], 8, 1u8, mut m, mut scratch, mut top1)
+            query_index(index, qs[qi], 8, 3u8, mut m, mut scratch, mut top3)
+            query_index(index, qs[qi], 8, 4u8, mut m, mut scratch, mut top4)
+            assert top1.len() == top3.len()
+            assert top1.len() == top4.len()
+            let j: u64 = 0
+            while j < top1.len() {
+                assert top1[j].idx == top3[j].idx
+                assert top1[j].score == top3[j].score
+                assert top1[j].idx == top4[j].idx
+                assert top1[j].score == top4[j].score
+                j += 1
+            }
+            qi += 1
+        }
 
-    query_index(index, "Go   Chrome", 8, 3u8, mut m, mut norm, mut spans, mut top)
-    assert top.len() == 1u64
-    assert index.entries[top[0].idx].name == "Google Chrome"
-    let score_multi_space = top[0].score
+        query_index(index, "Go   Chrome", 8, 4u8, mut m, mut scratch, mut top4)
+        let s1 = top4[0].score
+        query_index(index, "go\tchrome", 8, 4u8, mut m, mut scratch, mut top4)
+        assert top4[0].score == s1
 
-    query_index(index, "go\tchrome", 8, 3u8, mut m, mut norm, mut spans, mut top)
-    assert top.len() == 1u64
-    assert top[0].score == score_multi_space
+        query_index(index, "btt", 0, 4u8, mut m, mut scratch, mut top4)
+        assert top4.len() == 0u64
 
-    query_index(index, "goo !z", 8, 3u8, mut m, mut norm, mut spans, mut top)
-    assert top.len() == 0u64
+        top_default_entries(index, 0u64, mut top4)
+        assert top4.len() == 0u64
 
-    query_index(index, "btt", 0, 3u8, mut m, mut norm, mut spans, mut top)
-    assert top.len() == 0u64
+        top_default_entries(index, 3u64, mut top4)
+        assert top4.len() == 3u64
+        let e0 = index.entries[top4[0].idx]
+        let e1 = index.entries[top4[1].idx]
+        assert index.names.view_of()[e0.name_start.to_u64()..e0.name_start.to_u64() + e0.name_len.to_u64()][0] == 71u8
+        assert index.names.view_of()[e1.name_start.to_u64()..e1.name_start.to_u64() + e1.name_len.to_u64()][0] == 66u8
+    }
+}
 
-    top_default_entries(index, 0u64, mut top)
-    assert top.len() == 0u64
+test "query_index v4 preserves unicode s/k folding and cold csr tie-break parity" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/edge")?
+        let corpus = "app\tAlpha\t/Applications/Alpha.app\napp\tBeta\t/Applications/Beta.app\nfile\tſtep-file.txt\t~/ſtep-file.txt\nfile\tKelvin-note.txt\t~/Kelvin-note.txt\nfile\tsl-x\t~/sl-x\nfile\tsl-x\t~/sl-x\nfile\tsl-alpha.txt\t~/sl-alpha.txt\nfile\tsnapshot-layout-01.txt\t~/snapshot-layout-01.txt\nfile\tsnapshot-layout-02.txt\t~/snapshot-layout-02.txt\nfile\tsnapshot-layout-03.txt\t~/snapshot-layout-03.txt\n"
+        std.sys.Fs.write("/edge/corpus.tsv", std.bytes.of_str(corpus))?
+        let table = Map.new<str, FrecencyStat>()
+        let boosts = make_boost_lookup(table, 1798145000u64)
+        let index = load_corpus("/edge/corpus.tsv", boosts)?
 
-    top_default_entries(index, 2u64, mut top)
-    assert top.len() == 2u64
-    assert index.entries[top[0].idx].name == "Google Chrome"
-    assert index.entries[top[1].idx].name == "BetterTouchTool"
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top1 = Vec.with_capacity<Hit>(8)
+        let top4 = Vec.with_capacity<Hit>(8)
 
-    top_default_entries(index, 8u64, mut top)
-    assert top.len() == 4u64
-    assert index.entries[top[0].idx].name == "Google Chrome"
-    assert index.entries[top[1].idx].name == "BetterTouchTool"
-    assert index.entries[top[2].idx].name == "Chess"
-    assert index.entries[top[3].idx].name == "Window: Bottom Half"
+        let qs = Vec.new<str>()
+        qs.push("st")
+        qs.push("ke")
+        qs.push("sl")
+        qs.push("slx")
+        qs.push("sl-x")
+        qs.push("s")
+        qs.push("k")
+        let qi: u64 = 0
+        while qi < qs.len() {
+            query_index(index, qs[qi], 2u64, 1u8, mut m, mut scratch, mut top1)
+            query_index(index, qs[qi], 2u64, 4u8, mut m, mut scratch, mut top4)
+            assert top1.len() == top4.len()
+            let j: u64 = 0
+            while j < top1.len() {
+                assert top1[j].score == top4[j].score
+                assert top1[j].idx == top4[j].idx
+                j += 1
+            }
+            qi += 1
+        }
+    }
+}
+
+test "query_index v4 large-corpus fallback matches v1 above 4096 cold entries" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/big")?
+        let buf = std.bytes.Bytes.with_capacity(200000)
+        buf.push_str("app\tGoogle Chrome\t/Applications/Google Chrome.app\n")
+        buf.push_str("cmd\tWindow: Top-Left Quarter\ttop left\n")
+        let i: u64 = 0
+        while i < 4160u64 {
+            buf.push_str("file\treport-")
+            if (i & 1u64) == 0u64 {
+                buf.push_str("alpha-")
+            } else {
+                buf.push_str("gamma-")
+            }
+            buf.push_u64(i)
+            buf.push_str(".pdf\t~/docs/f")
+            buf.push_u64(i)
+            buf.push_str(".pdf\n")
+            i += 1
+        }
+        std.sys.Fs.write("/big/corpus.tsv", std.bytes.Bytes.into_vec(move buf))?
+        let table = Map.new<str, FrecencyStat>()
+        let boosts = make_boost_lookup(table, 1798145000u64)
+        let index = load_corpus("/big/corpus.tsv", boosts)?
+        assert !index.cold_has_ord
+
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top1 = Vec.with_capacity<Hit>(8)
+        let top4 = Vec.with_capacity<Hit>(8)
+
+        let qs = Vec.new<str>()
+        qs.push("gc")
+        qs.push("rg")
+        qs.push("top left")
+        qs.push("alpha 4159")
+        qs.push("report-gamma-1")
+        let qi: u64 = 0
+        while qi < qs.len() {
+            query_index(index, qs[qi], 8u64, 1u8, mut m, mut scratch, mut top1)
+            query_index(index, qs[qi], 8u64, 4u8, mut m, mut scratch, mut top4)
+            assert top1.len() == top4.len()
+            let j: u64 = 0
+            while j < top1.len() {
+                assert top1[j].score == top4[j].score
+                assert top1[j].idx == top4[j].idx
+                j += 1
+            }
+            qi += 1
+        }
+    }
 }

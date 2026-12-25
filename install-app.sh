@@ -28,7 +28,8 @@ bash "$ROOT_DIR/build.sh"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$ROOT_DIR/blood/bloodcast" "$APP_DIR/Contents/MacOS/bloodcast"
-chmod 755 "$APP_DIR/Contents/MacOS/bloodcast"
+cp "$ROOT_DIR/blood/libbloodcast_ui.dylib" "$APP_DIR/Contents/MacOS/libbloodcast_ui.dylib"
+chmod 755 "$APP_DIR/Contents/MacOS/bloodcast" "$APP_DIR/Contents/MacOS/libbloodcast_ui.dylib"
 
 ICONSET_DIR="$(mktemp -d)/BloodCast.iconset"
 mkdir -p "$ICONSET_DIR"
