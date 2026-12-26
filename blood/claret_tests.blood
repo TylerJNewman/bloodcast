@@ -1159,3 +1159,135 @@ test "a long folder scrolls one row at a time, and typing goes back to the top" 
     assert rows[0].name == "f3"
     assert rows[7].name == "f10"
 }
+
+test "saving the config file reloads it once and redraws an open search" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "notes" }, rows)
+    let saved = step_launcher(mut st, LauncherEvent.ConfigFileChanged { cfg_stamp: 200u64, now_ts: 1002u64 }, rows)
+    assert saved.len() == 2u64
+    assert saved[0] is LauncherEffect.ReloadConfig { force_walk: false }
+    assert saved[1] is LauncherEffect.RenderQuery { query: "notes" }
+    let same = step_launcher(mut st, LauncherEvent.ConfigFileChanged { cfg_stamp: 200u64, now_ts: 1003u64 }, rows)
+    assert same.is_empty()
+}
+
+test "Reload Config closes the panel and reloads settings, files, and usage" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 1u8, name: "Reload Config", target: "reload config", id: "cmd:Reload Config", score: 1, entry_idx: 0u64, mtime: 0u64 })
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let ran = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 0u64, now_ts: 1002u64 }, rows)
+    assert ran.len() == 5u64
+    assert ran[0] is LauncherEffect.HidePanel
+    assert ran[1] is LauncherEffect.ReloadConfig { force_walk: true }
+    assert ran[2] is LauncherEffect.ReloadUsageAndIndex { now_ts: 1002u64 }
+    assert ran[3] is LauncherEffect.SyncQuery { query: "", select_all: false }
+    assert ran[4] is LauncherEffect.RenderQuery { query: "" }
+}
+
+test "Esc clears the search so reopening starts empty" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "chrome" }, rows)
+    let closed = step_launcher(mut st, LauncherEvent.Hidden { reason: DismissReason.Escape, now_ts: 1002u64 }, rows)
+    assert closed.len() == 2u64
+    assert closed[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+    assert closed[1] is LauncherEffect.RenderQuery { query: "" }
+    let reopened = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1003u64, cfg_stamp: 100u64 }, rows)
+    assert reopened[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+}
+
+test "Tab opens a folder row and does nothing on a file row" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 3u8, name: "Trips", target: "/home/u/Trips", id: "file:/home/u/Trips", score: 1, entry_idx: 0u64, mtime: 0u64 })
+    rows.push(UiRow { kind: 2u8, name: "a.txt", target: "/home/u/a.txt", id: "file:/home/u/a.txt", score: 1, entry_idx: 1u64, mtime: 0u64 })
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let on_file = step_launcher(mut st, LauncherEvent.RowSecondary { op: SecondaryOp.Tab, row_index: 1u64, now_ts: 1002u64 }, rows)
+    assert on_file.is_empty()
+    let on_folder = step_launcher(mut st, LauncherEvent.RowSecondary { op: SecondaryOp.Tab, row_index: 0u64, now_ts: 1003u64 }, rows)
+    assert on_folder.len() == 2u64
+    assert on_folder[0] is LauncherEffect.SyncQuery { query: "~/Trips/", select_all: false }
+    assert on_folder[1] is LauncherEffect.RenderQuery { query: "~/Trips/" }
+}
+
+test "a refresh clears recent files when default folders are off" {
+    let st = make_launcher_state("/home/u", parse_config("default_folders\toff\n"), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    let fresh = step_launcher(mut st, LauncherEvent.RefreshRequested { manual: false, cfg_stamp: 100u64, now_ts: 1001u64 }, rows)
+    assert fresh.len() == 2u64
+    assert fresh[0] is LauncherEffect.ReloadUsageAndIndex { now_ts: 1001u64 }
+    assert fresh[1] is LauncherEffect.ClearRecentIndex
+}
+
+priv fn decode_ui_event_test(kind: u32, row_index: u32) -> LauncherEvent {
+    decode_ui_event(UiEvent { kind: kind, query_len: 0u32, row_index: row_index }, "typed", 1000u64, 100u64)
+}
+
+test "decode_ui_event maps every BC_EV code to its launcher event" {
+    assert decode_ui_event_test(0u32, 0u32) is LauncherEvent.Quit
+    assert decode_ui_event_test(1u32, 0u32) is LauncherEvent.QueryChanged { raw: "typed" }
+    assert decode_ui_event_test(2u32, 4u32) is LauncherEvent.ActivateRow { row_index: 4u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(3u32, 0u32) is LauncherEvent.RefreshRequested { manual: true, cfg_stamp: 100u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(3u32, 1u32) is LauncherEvent.RefreshRequested { manual: false, cfg_stamp: 100u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(4u32, 0u32) is LauncherEvent.Shown { now_ts: 1000u64, cfg_stamp: 100u64 }
+    assert decode_ui_event_test(5u32, 4u32) is LauncherEvent.RowSecondary { op: SecondaryOp.Reveal, row_index: 4u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(6u32, 4u32) is LauncherEvent.RowSecondary { op: SecondaryOp.Copy, row_index: 4u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(7u32, 4u32) is LauncherEvent.RowSecondary { op: SecondaryOp.Tab, row_index: 4u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(8u32, 0u32) is LauncherEvent.FilesReady
+    assert decode_ui_event_test(9u32, 4u32) is LauncherEvent.RowSecondary { op: SecondaryOp.QuickLook, row_index: 4u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(10u32, 0u32) is LauncherEvent.RecentReady
+    assert decode_ui_event_test(11u32, 0u32) is LauncherEvent.ConfigFileChanged { cfg_stamp: 100u64, now_ts: 1000u64 }
+    assert decode_ui_event_test(12u32, 0u32) is LauncherEvent.OpenConfigRequested
+    assert decode_ui_event_test(13u32, 0u32) is LauncherEvent.Hidden { reason: DismissReason.Blur, now_ts: 1000u64 }
+    assert decode_ui_event_test(13u32, 1u32) is LauncherEvent.Hidden { reason: DismissReason.HotkeyToggle, now_ts: 1000u64 }
+    assert decode_ui_event_test(13u32, 2u32) is LauncherEvent.Hidden { reason: DismissReason.Escape, now_ts: 1000u64 }
+    assert decode_ui_event_test(13u32, 3u32) is LauncherEvent.Hidden { reason: DismissReason.Activated, now_ts: 1000u64 }
+    assert decode_ui_event_test(14u32, 0u32) is LauncherEvent.Back
+    assert decode_ui_event_test(15u32, 4u32) is LauncherEvent.ShowActions { row_index: 4u64 }
+    assert decode_ui_event_test(16u32, 0u32) is LauncherEvent.TabBack
+    assert decode_ui_event_test(17u32, 0u32) is LauncherEvent.HotkeyPicked { spec: "typed" }
+}
+
+test "file search understands every month name and the word spreadsheet" {
+    provide { std.sys.MemFs } {
+        let months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+        let blob = std.bytes.Bytes.new()
+        push_u32_le_test(mut blob, 15u32)
+        push_file_rec_test(mut blob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/home/u")
+        for i in 0..months.len() {
+            let n = i + 1u64
+            push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, if n < 10u64 { "log-2026-0${n}.txt" } else { "log-2026-${n}.txt" })
+        }
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 900u64, "Budget.txt")
+        push_file_rec_test(mut blob, 0u32, 1u8, 0u8, 100u64, "Budget.xlsx")
+        let fi = parse_file_index_blob(blob.view_of())
+        let none = empty_file_index()
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1000u64)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+        for i in 0..months.len() {
+            query_file_index(fi, none, boosts, "log ${months[i]}", 8u64, mut m, mut rows)
+            assert rows.len() == 1u64
+            let n = i + 1u64
+            assert rows[0].name == (if n < 10u64 { "log-2026-0${n}.txt" } else { "log-2026-${n}.txt" })
+        }
+        query_file_index(fi, none, boosts, "budget spreadsheet", 8u64, mut m, mut rows)
+        assert rows[0].name == "Budget.xlsx"
+    }
+}
+
+test "loading search history merges only repeats of the same search and result" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.write_text("/h/q.tsv", "co\tapp:/Code.app\t2\t100\nterm\tapp:/Code.app\t5\t300\nco\tapp:/Contacts.app\t1\t50\nco\tapp:/Code.app\t4\t200\n")?
+        let qh = load_query_history("/h/q.tsv")
+        assert qh.len() == 3u64
+        assert qh[0].query == "co" && qh[0].id == "app:/Code.app" && qh[0].count == 4u64 && qh[0].last_ts == 200u64
+        assert qh[1].query == "term" && qh[1].count == 5u64 && qh[1].last_ts == 300u64
+        assert qh[2].id == "app:/Contacts.app" && qh[2].count == 1u64
+    }
+}
