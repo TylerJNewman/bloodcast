@@ -282,8 +282,8 @@ pub fn help_rows(mut rows: Vec<UiRow>) {
     rows.push(text_row("Search files only", "help:files"))
     rows.push(text_row("Browse folders", "help:folders"))
     rows.push(text_row("Preview or copy a file", "help:actions"))
-    rows.push(text_row("Change Claret's Look", "change look"))
-    rows.push(text_row("Change Claret's Shortcut", "change shortcut"))
+    rows.push(text_row("Change the look", "change look"))
+    rows.push(text_row("Change the shortcut", "change shortcut"))
 }
 
 pub fn action_rows(row: UiRow, running: bool, mut rows: Vec<UiRow>) {
@@ -392,11 +392,11 @@ pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str
     if (mode_flags & mode_flag_actions()) != 0u32 && kind == 0u8 { "↑↓ to choose  ·  Return to open with this app  ·  Esc to go back" }
     else if kind == 0u8 {
         let open = if running { "Return to switch" } else { "Return to open" }
-        if (mode_flags & mode_flag_opening()) != 0u32 { open } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
+        if (mode_flags & mode_flag_opening()) != 0u32 { "Press ${open}" } else { "${open}  ·  Command K for actions" }
     }
-    else if kind == 2u8 { "Return to open  ·  Command K to preview, copy or more" }
+    else if kind == 2u8 { "Return to open  ·  Command K for actions" }
     else if kind == 3u8 {
-        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up  ·  Command K for more" }
+        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up  ·  Command K for actions" }
         else { "Tab to look inside  ·  Return to open in Finder" }
     }
     else if target.starts_with("act:") {
@@ -647,7 +647,7 @@ priv fn activate_row(mut state: LauncherState, row: UiRow, now_ts: u64, mut out:
             ItemAction.ChangeHotkey => {
                 state.mode = PanelMode.PickingHotkey
                 out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                out.push(LauncherEffect.AskHotkey { message: "Hold ⌘, ⌥ or ⌃ and press a key. Esc keeps the one you have." })
+                out.push(LauncherEffect.AskHotkey { message: "Hold ⌘, ⌥ or ⌃ and press a key." })
             }
             ItemAction.ChangeLook => {
                 state.mode = PanelMode.PickingLook
