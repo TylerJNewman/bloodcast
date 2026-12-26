@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 enum {
-    BC_UI_ABI_VERSION = 9,
+    BC_UI_ABI_VERSION = 10,
 };
 
 enum {
@@ -29,6 +29,7 @@ enum {
     BC_EV_HOTKEY = 17,
     BC_EV_COPY_FILE = 18,
     BC_EV_SCROLL = 19,
+    BC_EV_FAILED = 20,
 };
 
 enum {
@@ -55,6 +56,7 @@ enum {
     BC_MODE_NEW_USER = 1u << 2,
     BC_MODE_ACTIONS = 1u << 3,
     BC_MODE_BROWSING = 1u << 4,
+    BC_MODE_OPENING = 1u << 5,
 };
 
 typedef struct {
@@ -75,7 +77,8 @@ typedef struct {
         uint32_t has_bg,
         const uint8_t *placeholder_ptr,
         size_t placeholder_len,
-        uint32_t panel_width
+        uint32_t panel_width,
+        uint32_t look
     );
     void (*set_walk_config)(
         uint32_t use_defaults,
@@ -148,6 +151,9 @@ typedef struct {
     );
     uint64_t (*app_names_copy)(uint8_t *buf_ptr, size_t buf_cap);
     uint64_t (*running_apps_copy)(uint8_t *buf_ptr, size_t buf_cap);
+    uint64_t (*apps_for_file_copy)(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap);
+    int32_t (*open_with)(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len);
+    int32_t (*quit_app)(const uint8_t *path_ptr, size_t path_len);
     void (*shutdown)(void);
 } bc_ui_api_t;
 
@@ -166,7 +172,8 @@ void bc_ui_apply_config(
     uint32_t has_bg,
     const uint8_t *placeholder_ptr,
     size_t placeholder_len,
-    uint32_t panel_width
+    uint32_t panel_width,
+    uint32_t look
 );
 void bc_ui_set_walk_config(
     uint32_t use_defaults,
@@ -239,6 +246,9 @@ void bc_ui_apps_check_start(
 );
 uint64_t bc_ui_app_names_copy(uint8_t *buf_ptr, size_t buf_cap);
 uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap);
+uint64_t bc_ui_apps_for_file_copy(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap);
+int32_t bc_ui_open_with(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len);
+int32_t bc_ui_quit_app(const uint8_t *path_ptr, size_t path_len);
 void bc_ui_shutdown(void);
 
 #endif

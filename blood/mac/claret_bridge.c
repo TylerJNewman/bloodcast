@@ -73,10 +73,10 @@ void bc_ui_apply_config(
     const uint8_t *hotkey_ptr, size_t hotkey_len,
     uint32_t theme_id, uint32_t accent_rgb, uint32_t has_accent,
     uint32_t bg_rgb, uint32_t has_bg,
-    const uint8_t *placeholder_ptr, size_t placeholder_len, uint32_t panel_width
+    const uint8_t *placeholder_ptr, size_t placeholder_len, uint32_t panel_width, uint32_t look
 ) {
     if (bc_load_ui_dylib() != 0) return;
-    g_api->apply_config(hotkey_ptr, hotkey_len, theme_id, accent_rgb, has_accent, bg_rgb, has_bg, placeholder_ptr, placeholder_len, panel_width);
+    g_api->apply_config(hotkey_ptr, hotkey_len, theme_id, accent_rgb, has_accent, bg_rgb, has_bg, placeholder_ptr, placeholder_len, panel_width, look);
 }
 
 void bc_ui_set_walk_config(
@@ -248,6 +248,18 @@ void bc_ui_apps_check_start(
 
 uint64_t bc_ui_app_names_copy(uint8_t *buf_ptr, size_t buf_cap) {
     return g_api != NULL ? g_api->app_names_copy(buf_ptr, buf_cap) : 0;
+}
+
+uint64_t bc_ui_apps_for_file_copy(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap) {
+    return g_api != NULL ? g_api->apps_for_file_copy(path_ptr, path_len, buf_ptr, buf_cap) : 0;
+}
+
+int32_t bc_ui_open_with(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len) {
+    return g_api != NULL ? g_api->open_with(path_ptr, path_len, app_ptr, app_len) : -1;
+}
+
+int32_t bc_ui_quit_app(const uint8_t *path_ptr, size_t path_len) {
+    return g_api != NULL ? g_api->quit_app(path_ptr, path_len) : -1;
 }
 
 uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {

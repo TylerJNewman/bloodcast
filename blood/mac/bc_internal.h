@@ -43,6 +43,7 @@ extern dispatch_group_t g_files_group;
 
 void bc_wake_if_deferred_ready(void);
 void bc_hide_app_if_panel_hidden(void);
+void bc_fail(uint64_t gen, NSString *message);
 int bc_blob_reserve(bc_blob_t *b, size_t extra);
 int bc_write_file_atomic(
     const char *path,

@@ -1287,6 +1287,10 @@ priv fn push_cmd_alias(
     hot[last].label_len = of.label_len
 }
 
+pub fn sleep_cmd() -> str { "pmset sleepnow" }
+pub fn screen_saver_cmd() -> str { "open -a ScreenSaverEngine" }
+pub fn dark_mode_cmd() -> str { "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode'" }
+
 priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup, app_names: Map<str, Vec<str>>) -> Index needs { std.sys.Fs } {
     let names = std.bytes.Bytes.with_capacity(8192)
     let targets = std.bytes.Bytes.with_capacity(16384)
@@ -1311,6 +1315,13 @@ priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup, app_names: 
     push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Change Shortcut")
     push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Shortcut")
     push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Hotkey")
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Change Claret's Look", "change look", boosts, mut id_scratch)
+    push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Change Symbol and Color")
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Sleep", "shell:${sleep_cmd()}", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Start Screen Saver", "shell:${screen_saver_cmd()}", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Toggle Dark Mode", "shell:${dark_mode_cmd()}", boosts, mut id_scratch)
+    push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Toggle Light Mode")
+    push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Toggle Theme")
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Left Half", "left half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Right Half", "right half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top Half", "top half", boosts, mut id_scratch)
