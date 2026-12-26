@@ -28,6 +28,7 @@ enum {
     BC_EV_TAB_BACK = 16,
     BC_EV_HOTKEY = 17,
     BC_EV_COPY_FILE = 18,
+    BC_EV_SCROLL = 19,
 };
 
 enum {
@@ -100,11 +101,11 @@ typedef struct {
         size_t detail_len,
         const uint8_t *keys_ptr,
         size_t keys_len,
-        int64_t score
+        int64_t mtime
     );
     void (*render_results)(uint32_t mode_flags);
     void (*set_title)(const uint8_t *title_ptr, size_t title_len);
-    void (*set_note)(const uint8_t *note_ptr, size_t note_len);
+    void (*set_note)(const uint8_t *note_ptr, size_t note_len, uint32_t first, uint32_t total);
     void (*show_notice)(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
     int32_t (*try_hotkey)(const uint8_t *spec_ptr, size_t spec_len);
     void (*present_panel)(void);
@@ -191,11 +192,11 @@ void bc_ui_push_result(
     size_t detail_len,
     const uint8_t *keys_ptr,
     size_t keys_len,
-    int64_t score
+    int64_t mtime
 );
 void bc_ui_render_results(uint32_t mode_flags);
 void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len);
-void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len);
+void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len, uint32_t first, uint32_t total);
 void bc_ui_show_notice(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
 int32_t bc_ui_try_hotkey(const uint8_t *spec_ptr, size_t spec_len);
 void bc_ui_present_panel(void);

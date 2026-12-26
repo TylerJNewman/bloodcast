@@ -53,7 +53,7 @@ static NSDictionary *p_state(void) {
     NSMutableArray *text = [NSMutableArray array], *rows = [NSMutableArray array], *ax = [NSMutableArray array];
     for (NSWindow *w in NSApp.windows) if (w.isVisible && w.contentView && w.frame.size.width > 200) p_text(w.contentView, text);
     for (uint32_t i = 0; i < g_result_count; i++) {
-        [rows addObject:@{@"kind": @(g_result_kinds[i]), @"name": g_result_names[i], @"target": g_result_targets[i], @"score": @(g_result_scores[i])}];
+        [rows addObject:@{@"kind": @(g_result_kinds[i]), @"name": g_result_names[i], @"target": g_result_targets[i]}];
         ClaretRowView *r = g_row_views[i];
         [ax addObject:@{@"element": @(r.isAccessibilityElement), @"label": r.accessibilityLabel ?: @"", @"role": r.accessibilityRole ?: @""}];
     }

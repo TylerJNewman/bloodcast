@@ -105,7 +105,7 @@ cmd	Sleep Display	shell	pmset displaysleepnow
 | `Up` / `Down` or `Ctrl+P` / `Ctrl+N` | Move selection |
 | `Return` | Open or switch to app, or open file, folder, or command. While browsing, go into a folder. With no match, search in Finder |
 | `>` | Search files |
-| `~/` or `/` | Browse folders live |
+| `~/` or `/` | Browse folders live, scrolling past the first eight |
 | `Tab` / `Shift+Tab` | Go into a folder, or back up |
 | `Cmd+K` | List everything you can do with the selected row |
 | `Cmd+Y` | Quick Look preview |

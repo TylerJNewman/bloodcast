@@ -31,10 +31,10 @@ extern service MacUI {
     fn init(open_immediately: u32) -> i32 = "bc_ui_init";
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
-    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], detail: [u8], keys: [u8], score: i64) = "bc_ui_push_result";
+    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], detail: [u8], keys: [u8], mtime: i64) = "bc_ui_push_result";
     fn render_results(mode_flags: u32) = "bc_ui_render_results";
     fn set_title(title: [u8]) = "bc_ui_set_title";
-    fn set_note(note: [u8]) = "bc_ui_set_note";
+    fn set_note(note: [u8], first: u32, total: u32) = "bc_ui_set_note";
     fn show_notice(message: [u8], capture: u32) = "bc_ui_show_notice";
     fn try_hotkey(spec: [u8]) -> i32 = "bc_ui_try_hotkey";
     fn present_panel() = "bc_ui_present_panel";
@@ -93,7 +93,7 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
 
 priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, previous_first: bool, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
-    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & mode_flag_browsing()) == 0u32 && !previous_first && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
+    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & mode_flag_browsing()) == 0u32 && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
     let browsing = (mode_flags & mode_flag_browsing()) != 0u32
     let file_actions = false
     let k: u64 = 0u64
@@ -109,7 +109,7 @@ priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, previous_first: bo
         if browsing && r.kind == 3u8 && (caps & cap_dismiss_on_activate()) != 0u32 {
             caps -= cap_dismiss_on_activate()
         }
-        MacUI.push_result(r.kind, caps, r.name, r.target, if previous_first && i == 0u64 { "Previous app" } else { row_detail_of(r.kind, r.target) }, "${choose}${row_keys_of(r.kind, r.target, running, mode_flags)}", r.score)
+        MacUI.push_result(r.kind, caps, r.name, r.target, if previous_first && i == 0u64 { "Previous app" } else { row_detail_of(r.kind, r.target) }, "${choose}${row_keys_of(r.kind, r.target, running, mode_flags)}", r.mtime.to_i64())
         i += 1
     }
     MacUI.render_results(mode_flags)
@@ -253,6 +253,7 @@ priv fn render_ui_query(
     qh: Vec<QueryHistEntry>,
     recent_apps: Vec<str>,
     cur_ts: u64,
+    scroll: u64,
     qstr: str,
     mut m: fuzzy.Matcher,
     mut scratch: QueryScratch,
@@ -268,6 +269,8 @@ priv fn render_ui_query(
     }
     MacUI.set_title("")
     let found: u64 = 0u64
+    let total: u64 = 0u64
+    let first: u64 = 0u64
     if is_help_query(qstr) {
         help_rows(mut rows)
     } else if qstr.starts_with(">") {
@@ -277,10 +280,13 @@ priv fn render_ui_query(
         }
     } else if is_path_query(qstr) {
         mode_flags |= mode_flag_browsing()
-        found = query_path_dir(home, boosts, qstr, fetch_limit, mut m, mut rows)
+        found = query_path_dir(home, boosts, qstr, max_browse_rows(), mut m, mut rows)
         if !norm_q.is_empty() {
-            apply_query_history_to_rows(index, false, qh, norm_q, cur_ts, 8u64, mut rows)
+            apply_query_history_to_rows(index, false, qh, norm_q, cur_ts, max_browse_rows(), mut rows)
         }
+        total = rows.len()
+        first = scroll_start(scroll, total)
+        keep_rows_from(first, mut rows)
     } else if qstr.is_empty() {
         top_default_entries(index, 8u64, mut top)
         populate_rows_from_hits(index, top, mut rows)
@@ -299,7 +305,7 @@ priv fn render_ui_query(
         }
         append_inline_files(mut rows, files)
     }
-    MacUI.set_note(list_note(mode_flags, rows.len(), found))
+    MacUI.set_note(list_note(mode_flags, first, rows.len(), found), first.to_u32(), total.to_u32())
     push_ui_rows(rows, recent_apps, previous_first, mode_flags)
 }
 
@@ -449,7 +455,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let rows = Vec.with_capacity<UiRow>(24)
     let qbuf = Vec.filled<u8>(512u64, 0u8)
 
-    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, "", mut m, mut scratch, mut top, mut rows)
+    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, state.scroll, "", mut m, mut scratch, mut top, mut rows)
 
     let running = true
     while running {
@@ -491,18 +497,18 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     MacUI.set_query(query, if select_all { 1u32 } else { 0u32 })
                 }
                 LauncherEffect.RenderQuery { query } => {
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, query, mut m, mut scratch, mut top, mut rows)
+                    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, state.scroll, query, mut m, mut scratch, mut top, mut rows)
                 }
                 LauncherEffect.RenderActions { row } => {
                     MacUI.set_title(row.name)
-                    MacUI.set_note("")
+                    MacUI.set_note("", 0u32, 0u32)
                     action_rows(row, mut rows)
                     push_ui_rows(rows, recent_apps, false, mode_flag_actions())
                 }
                 LauncherEffect.AskHotkey { message } => {
                     rows.clear()
                     MacUI.set_title("Press a new shortcut")
-                    MacUI.set_note("")
+                    MacUI.set_note("", 0u32, 0u32)
                     MacUI.show_notice(message, 1u32)
                 }
                 LauncherEffect.SaveHotkey { spec } => {
@@ -573,7 +579,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     if ingest_file_snapshot() is .Some(fi_new) {
                         file_index = fi_new
                         if rerender_query is .Some(rq) {
-                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, state.scroll, rq, mut m, mut scratch, mut top, mut rows)
                         }
                     }
                 }
@@ -581,7 +587,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     if ingest_recent_snapshot(mut recent_buf) is .Some(ri_new) {
                         recent_index = ri_new
                         if rerender_query is .Some(rq) {
-                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, state.scroll, rq, mut m, mut scratch, mut top, mut rows)
                         }
                     }
                 }

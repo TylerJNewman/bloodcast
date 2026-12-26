@@ -1114,8 +1114,8 @@ test "Return on an empty search opens Finder, and Cmd+K can copy the file itself
     let acts = Vec.new<UiRow>()
     action_rows(UiRow { kind: 2u8, name: "a.txt", target: "/a.txt", id: "file:/a.txt", score: 1, entry_idx: 0u64, mtime: 0u64 }, mut acts)
     assert acts[3].target == "act:copyfile"
-    assert list_note(mode_flag_browsing(), 8u64, 14u64) == "8 of 14  ·  Type to narrow"
-    assert list_note(mode_flag_browsing(), 3u64, 3u64).is_empty()
+    assert list_note(mode_flag_browsing(), 6u64, 8u64, 14u64) == "7–14 of 14  ·  ↑↓ for more"
+    assert list_note(mode_flag_browsing(), 0u64, 3u64, 3u64).is_empty()
 }
 
 test "Return goes into a folder while browsing, and opens it in Finder from a search" {
@@ -1131,4 +1131,31 @@ test "Return goes into a folder while browsing, and opens it in Finder from a se
     assert opened[0] is LauncherEffect.HidePanel
     assert (row_caps_of(3u8, "/home/u/Trips") & cap_file()) != 0u32
     assert (row_caps_of(0u8, "/Applications/Safari.app") & cap_file()) == 0u32
+}
+
+test "a long folder scrolls one row at a time, and typing goes back to the top" {
+    let none = Vec.new<UiRow>()
+    let st = make_launcher_state("/home/u", default_config(), 1u64, 100u64, 1000u64)
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, none)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "~/" }, none)
+    let eff = step_launcher(mut st, LauncherEvent.ScrollTo { first: 3u64 }, none)
+    assert eff[0] is LauncherEffect.RenderQuery { query: "~/" }
+    assert st.scroll == 3u64
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "~/a" }, none)
+    assert st.scroll == 0u64
+
+    assert scroll_start(3u64, 17u64) == 3u64
+    assert scroll_start(99u64, 17u64) == 9u64
+    assert scroll_start(3u64, 8u64) == 0u64
+
+    let rows = Vec.new<UiRow>()
+    let i: u64 = 0u64
+    while i < 17u64 {
+        rows.push(UiRow { kind: 2u8, name: "f${i}", target: "/f${i}", id: "file:/f${i}", score: 0, entry_idx: 0u64, mtime: 0u64 })
+        i += 1u64
+    }
+    keep_rows_from(3u64, mut rows)
+    assert rows.len() == 8u64
+    assert rows[0].name == "f3"
+    assert rows[7].name == "f10"
 }

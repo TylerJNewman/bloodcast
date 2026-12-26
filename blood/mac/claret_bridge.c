@@ -118,17 +118,17 @@ void bc_ui_push_result(
     const uint8_t *name_ptr, size_t name_len,
     const uint8_t *target_ptr, size_t target_len,
     const uint8_t *detail_ptr, size_t detail_len,
-    const uint8_t *keys_ptr, size_t keys_len, int64_t score
+    const uint8_t *keys_ptr, size_t keys_len, int64_t mtime
 ) {
-    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, detail_ptr, detail_len, keys_ptr, keys_len, score);
+    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, detail_ptr, detail_len, keys_ptr, keys_len, mtime);
 }
 
 void bc_ui_render_results(uint32_t mode_flags) {
     if (g_api != NULL) g_api->render_results(mode_flags);
 }
 
-void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len) {
-    if (g_api != NULL) g_api->set_note(note_ptr, note_len);
+void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len, uint32_t first, uint32_t total) {
+    if (g_api != NULL) g_api->set_note(note_ptr, note_len, first, total);
 }
 
 void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len) {
