@@ -1,15 +1,15 @@
-# BloodCast benchmarks and architecture
+# Claret benchmarks and architecture
 
-This document holds the full 8-arm benchmark methodology, query and ranking specification, provenance hashes, and reproducible test commands for BloodCast.
+This document holds the full 8-arm benchmark methodology, query and ranking specification, provenance hashes, and reproducible test commands for Claret.
 
 ## Architecture notes
 
-- The stripped CLI and launcher binary links only `libSystem.B.dylib`, loading the Objective-C AppKit and file-walker bridge (`libbloodcast_ui.dylib`, built from `blood/mac/bc_panel.m`, `bc_actions.m`, `bc_walker.m`, and `bc_frecency.m`) via a single versioned `bc_ui_api_t` vtable lookup only in `--ui` mode. The Blood core is split into `fold.blood`, `frecency.blood`, `config.blood`, `index.blood`, `file_index.blood`, `launcher_machine.blood`, `ui.blood`, and `main.blood`, with architecture guides in [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md) and structural fences verified on `macos-15` in `.github/workflows/ci.yml`.
-- Open and close use a true nonactivating `NSPanel` (`canBecomeMainWindow = NO`, `animationBehavior = None`, outside-click global monitor, startup surface pre-warm, memoized `BloodCastRowView` styling/layout, and single-frame `PresentPanel` before background config/walk checks), avoiding full macOS app activation and `[NSApp hide:nil]` stalls (`3.09 ms` p50 open and `2.95 ms` p50 / `6.73 ms` p95 close across 15 cycles, with `15/15` key-window reliability).
+- The stripped CLI and launcher binary links only `libSystem.B.dylib`, loading the Objective-C AppKit and file-walker bridge (`libclaret_ui.dylib`, built from `blood/mac/bc_panel.m`, `bc_actions.m`, `bc_walker.m`, and `bc_frecency.m`) via a single versioned `bc_ui_api_t` vtable lookup only in `--ui` mode. The Blood core is split into `fold.blood`, `frecency.blood`, `config.blood`, `index.blood`, `file_index.blood`, `launcher_machine.blood`, `ui.blood`, and `main.blood`, with architecture guides in [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md) and structural fences verified on `macos-15` in `.github/workflows/ci.yml`.
+- Open and close use a true nonactivating `NSPanel` (`canBecomeMainWindow = NO`, `animationBehavior = None`, outside-click global monitor, startup surface pre-warm, memoized `ClaretRowView` styling/layout, and single-frame `PresentPanel` before background config/walk checks), avoiding full macOS app activation and `[NSApp hide:nil]` stalls (`3.09 ms` p50 open and `2.95 ms` p50 / `6.73 ms` p95 close across 15 cycles, with `15/15` key-window reliability).
 - App discovery reads `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, `/Applications/Utilities`, and `~/Applications` directly, without Spotlight (`mdfind`).
-- File indexing walks `~`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, `Projects`, `Developer`, `code`, and iCloud Drive on a background `QOS_CLASS_UTILITY` queue using `openat` with `O_NOFOLLOW_ANY`. Package bundles (`.app`, `.photoslibrary`, `.xcodeproj`, and similar directories) are stored as single files instead of descended. The snapshot is saved atomically (`0600`) to `~/.local/state/bloodcast/files.bin`, and opening the panel triggers an async depth-1 `Desktop` and `Downloads` scan on `QOS_CLASS_USER_INITIATED`.
-- Activation history lives in `~/.local/state/bloodcast/frecency.tsv`. The frecency boost is `0` when `count == 0`, otherwise `min(floor(ln(count + 1) * 60) + recency_tier, 400)` with recency tiers `0d = +120`, `1-2d = +80`, `3-6d = +50`, `7-29d = +20`, and `30+d = 0`.
-- Query-conditioned selection memory lives in `~/.local/state/bloodcast/query_history.tsv` (`norm_query\ttarget_id\tcount\tlast_ts`, capped at 500 entries by oldest `last_ts`, written asynchronously with `flock`, `F_FULLFSYNC`, and atomic rename). Exact normalized query matches add up to `+680` and prefix matches add up to `+160`, with zero cost when history is empty.
+- File indexing walks `~`, `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, `Projects`, `Developer`, `code`, and iCloud Drive on a background `QOS_CLASS_UTILITY` queue using `openat` with `O_NOFOLLOW_ANY`. Package bundles (`.app`, `.photoslibrary`, `.xcodeproj`, and similar directories) are stored as single files instead of descended. The snapshot is saved atomically (`0600`) to `~/.local/state/claret/files.bin`, and opening the panel triggers an async depth-1 `Desktop` and `Downloads` scan on `QOS_CLASS_USER_INITIATED`.
+- Activation history lives in `~/.local/state/claret/frecency.tsv`. The frecency boost is `0` when `count == 0`, otherwise `min(floor(ln(count + 1) * 60) + recency_tier, 400)` with recency tiers `0d = +120`, `1-2d = +80`, `3-6d = +50`, `7-29d = +20`, and `30+d = 0`.
+- Query-conditioned selection memory lives in `~/.local/state/claret/query_history.tsv` (`norm_query\ttarget_id\tcount\tlast_ts`, capped at 500 entries by oldest `last_ts`, written asynchronously with `flock`, `F_FULLFSYNC`, and atomic rename). Exact normalized query matches add up to `+680` and prefix matches add up to `+160`, with zero cost when history is empty.
 - Frecency writes take an exclusive lock on `<path>.lock`, keep `last_ts = max(prev.last_ts, now_ts)`, sync a unique `CreateNew` temp file with `Fs.sync(..., Ordered)`, and replace via `rename`. Loading rejects missing explicit files, unreadable files, duplicate IDs, malformed rows, zero counts, and control characters without altering existing files.
 
 ## Query and ranking
@@ -23,7 +23,7 @@ The benchmark tests two ranking families:
 
 `blood-v4` produces the exact same top-8 `(id, name, score)` rankings as unpruned `blood-v1` (verified with 0 mismatches across 1,350 differential queries and 101 single-query streaming parity checks). It splits entries into a frecency-sorted `hot` tier (apps, commands, frecent entries, non-ASCII names) and a tie-break-sorted `cold` tier (zero-frecency ASCII files), uses 64-wide ordered-pair bitsets with single-`u64` super-bitsets, CSR 2-byte prefix and acronym tables for structural cutoff skips, exact 4-tier boundary branch-and-bound against `pkg/fuzzy` score ceilings, reusable query scratch buffers, and a single-pass streaming scanner for one-shot `--corpus --query` invocations.
 
-`blood-v3`, `blood-v4`, and `rust-bitmask-top8` share structural bonuses, bounded top-8 insertion, and tie-breaking by score descending, name length ascending, name ascending, target ascending, and ID ascending. BloodCast folds Latin-1/Extended-A diacritics and strips Unicode combining marks (macOS NFD) on non-ASCII entries and queries with zero ASCII-path overhead while preserving original raw bytes, downranks build/swap noise files (`.o`, `.swp`, `~`, `.DS_Store`), applies a single-pass Damerau-1 adjacent-transposition fallback only when exact/fuzzy matching returns zero hits (across both `Index` and `FileIndex`), and uses `pref2`/`init2`/`word2` CSR-first pruning for large corpora (`> 4,096` entries).
+`blood-v3`, `blood-v4`, and `rust-bitmask-top8` share structural bonuses, bounded top-8 insertion, and tie-breaking by score descending, name length ascending, name ascending, target ascending, and ID ascending. Claret folds Latin-1/Extended-A diacritics and strips Unicode combining marks (macOS NFD) on non-ASCII entries and queries with zero ASCII-path overhead while preserving original raw bytes, downranks build/swap noise files (`.o`, `.swp`, `~`, `.DS_Store`), applies a single-pass Damerau-1 adjacent-transposition fallback only when exact/fuzzy matching returns zero hits (across both `Index` and `FileIndex`), and uses `pref2`/`init2`/`word2` CSR-first pruning for large corpora (`> 4,096` entries).
 
 Entries use stable IDs (`app:<path>`, `cmd:<name>`, `file:<path>`). Corpus files require three tab-separated columns with kind `app`, `cmd`, or `file` and no control bytes below `0x20` or equal to `0x7f`.
 
@@ -65,11 +65,11 @@ Each query ran for 5 alternating-order passes of 200 timed iterations (1,000 run
 | `blood-v3` | 1.8 us | 1.6 us | 18.8 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
 | `blood-v4` | 0.2 us | 0.2 us | 2.3 us | 27/27 (100.0%) | 26/27 (96.3%) | 0.982 | 3/3 (100%) |
 
-Between `blood-v4` and `rust-bitmask-top8`, Blood is 11.9x faster at Eval p50 (`0.19 us` vs `2.26 us`), 10.8x faster at Eval p95 (`4.39 us` vs `47.55 us`), 17.3x faster at Val p95 (`2.33 us` vs `40.20 us`), 19.4 KiB smaller (`454.2 KiB` vs `473.6 KiB`), 0.64 MiB lower in peak RSS (`2.05 MiB` vs `2.69 MiB`), and 2.66 ms faster in fresh-process cold start (`4.52 ms` vs `7.18 ms` via `/usr/bin/time -l`; `1.95 ms` vs `2.38 ms` via direct `os.wait4()`, with `0.42 ms` above `bloodcast --help`). Compared to `blood-v3`, `blood-v4` is 11.3x faster at Eval p50 (`0.19 us` vs `2.14 us`), 8.1x faster at Val p95 (`2.33 us` vs `18.83 us`), and 5.0x faster at Eval p95 (`4.39 us` vs `21.93 us`).
+Between `blood-v4` and `rust-bitmask-top8`, Blood is 11.9x faster at Eval p50 (`0.19 us` vs `2.26 us`), 10.8x faster at Eval p95 (`4.39 us` vs `47.55 us`), 17.3x faster at Val p95 (`2.33 us` vs `40.20 us`), 19.4 KiB smaller (`454.2 KiB` vs `473.6 KiB`), 0.64 MiB lower in peak RSS (`2.05 MiB` vs `2.69 MiB`), and 2.66 ms faster in fresh-process cold start (`4.52 ms` vs `7.18 ms` via `/usr/bin/time -l`; `1.95 ms` vs `2.38 ms` via direct `os.wait4()`, with `0.42 ms` above `claret --help`). Compared to `blood-v3`, `blood-v4` is 11.3x faster at Eval p50 (`0.19 us` vs `2.14 us`), 8.1x faster at Val p95 (`2.33 us` vs `18.83 us`), and 5.0x faster at Eval p95 (`4.39 us` vs `21.93 us`).
 
 ### Live 69k file search (`>` mode)
 
-Matched A/B run on a live 69,290-entry `~/.local/state/bloodcast/files.bin` snapshot comparing the earlier linear `u32` mask scan against the indexed `FileIndex` (`pref2` and `init2` CSR tables, 64-wide character bitsets, topological directory prefiltering, and zero-allocation path reconstruction; 50 iterations per query, 14/14 top-1 parity):
+Matched A/B run on a live 69,290-entry `~/.local/state/claret/files.bin` snapshot comparing the earlier linear `u32` mask scan against the indexed `FileIndex` (`pref2` and `init2` CSR tables, 64-wide character bitsets, topological directory prefiltering, and zero-allocation path reconstruction; 50 iterations per query, 14/14 top-1 parity):
 
 | Query | Linear scan | Indexed `FileIndex` | Speedup |
 |---|---:|---:|---:|
@@ -93,31 +93,31 @@ An earlier `blood-v2` variant packed names into a flat buffer with `fuzzy.Matche
 
 Evaluated on commit `9518bcb` (Apple M4 Max, 16 cores, macOS 27.3, load ~21) across 3 interleaved alternating rounds against release builds of `saghen/frizbee` (ARM64 NEON, 1-thread and 8-thread), `helix-editor/nucleo` (Rust), and `jhawthorn/fzy` (C):
 
-| Corpus | BloodCast `v0.4.0` (1t) | `frizbee` NEON 1t | `frizbee` NEON 8t | `nucleo` (Rust) | `fzy` (C) |
+| Corpus | Claret `v0.4.0` (1t) | `frizbee` NEON 1t | `frizbee` NEON 8t | `nucleo` (Rust) | `fzy` (C) |
 |---|---:|---:|---:|---:|---:|
 | 2.1k launcher (40 q) | **0.23 us** (`0.22-0.23`) | 7.19 us | 35.47 us | 19.09 us | 66.53 us |
 | 13k UE4 paths (20 q) | **4.44 us** (`4.17-4.87`) | 50.01 us | 86.69 us | 223.45 us | 404.97 us |
 | 47k Steam titles (20 q) | **34.69 us** (`27.15-37.34`) | 352.94 us | 137.72 us | 1,561.14 us | 1,655.95 us |
 | 69k live disk (`>` `FileIndex`, 13 q) | **37.56 us** (`36.48-40.73`) | 979.44 us | 298.41 us | 3,288.88 us | 6,671.00 us |
 
-Tail note: on `47k_steam` non-prefix / non-word-start p95 queries, 8-thread NEON `frizbee` (`170.5 us`) remains faster than single-threaded BloodCast (`574.7 us`).
+Tail note: on `47k_steam` non-prefix / non-word-start p95 queries, 8-thread NEON `frizbee` (`170.5 us`) remains faster than single-threaded Claret (`574.7 us`).
 
 On the 60-case v2 cross-repo quality suite ([eval/v2_cases.json](eval/v2_cases.json), [eval/run_eval_v2.py](eval/run_eval_v2.py), 20 train / 20 val / 20 test covering Vicinae diacritics and ordering, Verve macOS NFD byte preservation, fzy pairwise invariants, noise-file downranking, Damerau-1 typos, and hard negatives):
 
 - Baseline (`5b085a3`): `14/20 (70%)` train, `12/20 (60%)` val, `11/20 (55%)` test
 - `v0.4.0` (`9518bcb`): `20/20 (100%)` train, `20/20 (100%)` val, `20/20 (100%)` test (`100%` negative specificity; original `eval/run_eval.py` guardrail unchanged at `30/30` Top-1, `10/10` Neg Spec, `0.2 us` p50, `4.0 us` p95, `502.6 KiB`, `2.06 MiB` RSS)
-- Cold `bc_ui_init(0)` (5-round interleaved A/B): `92.52 ms` (`84.44-113.32`) -> `79.09 ms` (`72.81-84.17`), `WritingTools` loaded `True -> False`, init `phys_footprint` `15.19 -> 14.31 MiB`, live `BloodCast.app` footprint `33 MB -> 26 MB`.
+- Cold `bc_ui_init(0)` (5-round interleaved A/B): `92.52 ms` (`84.44-113.32`) -> `79.09 ms` (`72.81-84.17`), `WritingTools` loaded `True -> False`, init `phys_footprint` `15.19 -> 14.31 MiB`, live `Claret.app` footprint `33 MB -> 26 MB`.
 - An intermediate `v4` `FileIndex` expansion (`+650` LOC, `+32 KiB`) only gained `1.07x` median while regressing 6 single-term queries (`> 2026`, `> readme`) and was reverted before `v0.4.0`.
 
 ## CLI usage
 
 ```bash
 ./build.sh
-./blood/bloodcast --help
-./blood/bloodcast --ui
-./blood/bloodcast --live --query "gc"
-./blood/bloodcast --record "app:/Applications/Ghostty.app"
-./blood/bloodcast --corpus eval/corpus.tsv --frecency /tmp/frec.tsv --now 1798145000 --query "gh"
+./blood/claret --help
+./blood/claret --ui
+./blood/claret --live --query "gc"
+./blood/claret --record "app:/Applications/Ghostty.app"
+./blood/claret --corpus eval/corpus.tsv --frecency /tmp/frec.tsv --now 1798145000 --query "gh"
 ```
 
 ## Run tests and benchmark
@@ -133,8 +133,8 @@ python3 eval/run_eval.py --passes 5 --iters 200 --include-test \
   --arm "rust-tuned=rust-baseline/target/release/rust-baseline::--mode::tuned" \
   --arm "rust-bitmask=rust-baseline/target/release/rust-baseline::--mode::bitmask" \
   --arm "rust-bitmask-top8=rust-baseline/target/release/rust-baseline::--mode::bitmask-top8" \
-  --arm "blood-v0=blood/bloodcast::--mode::v0" \
-  --arm "blood-v1=blood/bloodcast::--mode::v1" \
-  --arm "blood-v3=blood/bloodcast::--mode::v3" \
-  --arm "blood-v4=blood/bloodcast::--mode::v4"
+  --arm "blood-v0=blood/claret::--mode::v0" \
+  --arm "blood-v1=blood/claret::--mode::v1" \
+  --arm "blood-v3=blood/claret::--mode::v3" \
+  --arm "blood-v4=blood/claret::--mode::v4"
 ```

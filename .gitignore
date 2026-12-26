@@ -2,13 +2,13 @@
 __pycache__/
 *.pyc
 blood/.blood/
-blood/bloodcast
-blood/bloodcast-*
-blood/libbloodcast_ui.dylib
+blood/claret
+blood/claret-*
+blood/libclaret_ui.dylib
 rust-baseline/target/
 .claude/hillclimb/bloodcast/*/
 .claude/hillclimb/bloodcast-v2/*/
 .claude/hillclimb/bloodcast-v2/report.html
 dist/
-BloodCast.app/
+Claret.app/
 *.zip

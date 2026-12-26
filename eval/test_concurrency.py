@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "blood/bloodcast"
+BIN = ROOT / "blood/claret"
 RUST_BIN = ROOT / "rust-baseline/target/release/rust-baseline"
 
 

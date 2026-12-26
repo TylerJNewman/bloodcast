@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 test "frecency_boost matches decay tiers and 400 cap" {
     let now: u64 = 1798145000u64
@@ -350,8 +350,8 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         reconstruct_file_path(fi, 5u32, mut pbuf)
         assert (try pbuf.to_str())? == "/home/u/Documents/Archive/invoice-old.pdf"
 
-        let cache_p = "/home/u/.local/state/bloodcast/files.bin"
-        std.sys.Fs.make_dir_all("/home/u/.local/state/bloodcast")?
+        let cache_p = "/home/u/.local/state/claret/files.bin"
+        std.sys.Fs.make_dir_all("/home/u/.local/state/claret")?
         let cbuf = std.bytes.Bytes.with_capacity(blob.len() + 8u64)
         cbuf.push_str("BCFI")
         cbuf.push_byte(1u8)
@@ -362,8 +362,8 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         std.sys.Fs.write(cache_p, std.bytes.Bytes.into_vec(move cbuf))?
         let fi_cached = load_file_index_cache_for(cache_p, 0u64)
         assert fi_cached.name_start.len() == 6u64
-        std.sys.Fs.write("/home/u/.local/state/bloodcast/bad.bin", std.bytes.of_str("BADHEADER1234"))?
-        assert load_file_index_cache_for("/home/u/.local/state/bloodcast/bad.bin", 0u64).name_start.len() == 0u64
+        std.sys.Fs.write("/home/u/.local/state/claret/bad.bin", std.bytes.of_str("BADHEADER1234"))?
+        assert load_file_index_cache_for("/home/u/.local/state/claret/bad.bin", 0u64).name_start.len() == 0u64
         assert parse_file_index_blob(blob.view_of()[0u64..blob.len() - 3u64]).name_start.len() == 0u64
 
         let rblob = std.bytes.Bytes.with_capacity(256u64)
@@ -449,7 +449,7 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
 }
 
 test "parse_config parses hotkey, themes, hex colors, folders, skips, and custom commands" {
-    let raw = "# BloodCast config\n\nhotkey\tOption + Shift + Space\ntheme\tMidnight\naccent\t#3b82f6\nbg\t#123\nplaceholder\tLaunch\nwidth\t1200\ndefault_folders\toff\nfolder\t~/Work/\nfolder\t~/Work\nfolder\t/Volumes/Data/\nfolder\trelative/bad\nskip\t.venv\nskip\tbad/slash\nskip\t..\ncmd\tGitHub\topen\thttps://github.com\ncmd\tGitHub\turl\thttps://github.com/trending\ncmd\tNotes\t~/Documents/Notes\ncmd\tSleep\tshell\tpmset displaysleepnow\ncmd\tBadKind\tunknown\tfoo\n"
+    let raw = "# Claret config\n\nhotkey\tOption + Shift + Space\ntheme\tMidnight\naccent\t#3b82f6\nbg\t#123\nplaceholder\tLaunch\nwidth\t1200\ndefault_folders\toff\nfolder\t~/Work/\nfolder\t~/Work\nfolder\t/Volumes/Data/\nfolder\trelative/bad\nskip\t.venv\nskip\tbad/slash\nskip\t..\ncmd\tGitHub\topen\thttps://github.com\ncmd\tGitHub\turl\thttps://github.com/trending\ncmd\tNotes\t~/Documents/Notes\ncmd\tSleep\tshell\tpmset displaysleepnow\ncmd\tBadKind\tunknown\tfoo\n"
     let cfg = parse_config(raw)
     assert cfg.hotkey == "opt+shift+space"
     assert cfg.theme == "midnight"
@@ -488,10 +488,10 @@ test "parse_config parses hotkey, themes, hex colors, folders, skips, and custom
 
 test "ensure_config_file creates template once without clobbering existing config" {
     provide { std.sys.MemFs } {
-        let p = "/home/u/.config/bloodcast/config.tsv"
+        let p = "/home/u/.config/claret/config.tsv"
         assert ensure_config_file(p)
         let first = std.sys.Fs.read_text(p)?
-        assert first.starts_with("# BloodCast configuration")
+        assert first.starts_with("# Claret configuration")
         let custom = "theme\tslate\ncmd\tDocs\topen\thttps://example.com\n"
         std.sys.Fs.write(p, std.bytes.of_str(custom))?
         assert ensure_config_file(p)
@@ -659,7 +659,7 @@ test "FileIndex supports diacritics, macOS NFD byte preservation, noise penalty,
 
 test "query history normalization, exact vs prefix boosting, 500-row cap, and resume_secs config" {
     provide { std.sys.MemFs } {
-        assert default_query_history_path("/home/u") == "/home/u/.local/state/bloodcast/query_history.tsv"
+        assert default_query_history_path("/home/u") == "/home/u/.local/state/claret/query_history.tsv"
         assert default_query_history_path("") == ""
         assert normalize_history_query("  Re\u{0301}sume\u{0301}  Docs ") == "resume docs"
         assert normalize_history_query(">inv") == "> inv"
@@ -675,8 +675,8 @@ test "query history normalization, exact vs prefix boosting, 500-row cap, and re
         let cfg_hi = parse_config("resume_secs\t99999\n")
         assert cfg_hi.resume_secs == 3600u32
 
-        let qh_path = "/home/u/.local/state/bloodcast/query_history.tsv"
-        std.sys.Fs.make_dir_all("/home/u/.local/state/bloodcast")?
+        let qh_path = "/home/u/.local/state/claret/query_history.tsv"
+        std.sys.Fs.make_dir_all("/home/u/.local/state/claret")?
         std.sys.write_text(
             qh_path,
             "co\tapp:/Applications/Code.app\t2\t1798145000\ncontacts\tapp:/System/Applications/Contacts.app\t5\t1798145000\nbad_line_without_tabs\nco\tapp:/Applications/BadZero.app\t0\t1798145000\n",
@@ -892,4 +892,23 @@ test "finished file scans redraw every search that shows files" {
     let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "in" }, empty_rows)
     let e_short = step_launcher(mut st, LauncherEvent.RecentReady, empty_rows)
     assert e_short[0] is LauncherEffect.IngestRecent { rerender_query: .None }
+}
+
+test "settings and history from BloodCast move once and never replace Claret files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/u/.config/bloodcast")?
+        std.sys.Fs.make_dir_all("/home/u/.local/state/bloodcast")?
+        std.sys.Fs.write("/home/u/.config/bloodcast/config.tsv", std.bytes.of_str("theme\tslate\n"))?
+        std.sys.Fs.write("/home/u/.local/state/bloodcast/frecency.tsv", std.bytes.of_str("old"))?
+        std.sys.Fs.make_dir_all("/home/u/.local/state/claret")?
+        std.sys.Fs.write("/home/u/.local/state/claret/query_history.tsv", std.bytes.of_str("new"))?
+        std.sys.Fs.write("/home/u/.local/state/bloodcast/query_history.tsv", std.bytes.of_str("old"))?
+        assert adopt_bloodcast_files("/home/u")
+        assert adopt_bloodcast_files("/home/u")
+        assert load_config(default_config_path("/home/u")).theme == "slate"
+        assert std.sys.Fs.read_text("/home/u/.local/state/claret/frecency.tsv")? == "old"
+        assert std.sys.Fs.read_text(default_query_history_path("/home/u"))? == "new"
+        let old_left = std.sys.Fs.exists("/home/u/.config/bloodcast/config.tsv")?
+        assert !old_left
+    }
 }

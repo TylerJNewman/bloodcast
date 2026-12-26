@@ -1,4 +1,4 @@
-#include "mac/bloodcast_abi.h"
+#include "mac/claret_abi.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -36,7 +36,7 @@ static int bc_load_ui_dylib(void) {
     }
     char exe[PATH_MAX];
     char path[PATH_MAX];
-    const char *env_path = getenv("BLOODCAST_UI_DYLIB");
+    const char *env_path = getenv("CLARET_UI_DYLIB");
     if (env_path != NULL && env_path[0] != '\0') {
         g_ui_handle = dlopen(env_path, RTLD_NOW | RTLD_LOCAL);
     }
@@ -44,23 +44,23 @@ static int bc_load_ui_dylib(void) {
         char *slash = strrchr(exe, '/');
         if (slash != NULL) {
             *slash = '\0';
-            if (snprintf(path, sizeof(path), "%s/libbloodcast_ui.dylib", exe) < (int)sizeof(path)) {
+            if (snprintf(path, sizeof(path), "%s/libclaret_ui.dylib", exe) < (int)sizeof(path)) {
                 g_ui_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
             }
         }
     }
     if (g_ui_handle == NULL) {
-        g_ui_handle = dlopen("@executable_path/libbloodcast_ui.dylib", RTLD_NOW | RTLD_LOCAL);
+        g_ui_handle = dlopen("@executable_path/libclaret_ui.dylib", RTLD_NOW | RTLD_LOCAL);
     }
     if (g_ui_handle == NULL) {
-        fprintf(stderr, "bloodcast: failed to load libbloodcast_ui.dylib: %s\n", dlerror());
+        fprintf(stderr, "claret: failed to load libclaret_ui.dylib: %s\n", dlerror());
         return -1;
     }
 
     bc_ui_api_fn_t getter = (bc_ui_api_fn_t)dlsym(g_ui_handle, "bc_ui_api");
     const bc_ui_api_t *api = getter != NULL ? getter(BC_UI_ABI_VERSION) : NULL;
     if (api == NULL || api->abi_version != BC_UI_ABI_VERSION) {
-        fprintf(stderr, "bloodcast: libbloodcast_ui.dylib ABI mismatch (expected %u)\n", BC_UI_ABI_VERSION);
+        fprintf(stderr, "claret: libclaret_ui.dylib ABI mismatch (expected %u)\n", BC_UI_ABI_VERSION);
         dlclose(g_ui_handle);
         g_ui_handle = NULL;
         return -2;

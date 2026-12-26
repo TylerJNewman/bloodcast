@@ -71,9 +71,9 @@ jobs:
       - name: Enforce architecture fences
         run: |
           set -euo pipefail
-          DLSYM_CNT="$(grep -c 'dlsym(' blood/mac/bloodcast_bridge.c || true)"
+          DLSYM_CNT="$(grep -c 'dlsym(' blood/mac/claret_bridge.c || true)"
           if [[ "$DLSYM_CNT" -gt 1 ]]; then
-            echo "bloodcast_bridge.c must use a single dlsym vtable lookup (found $DLSYM_CNT)" >&2
+            echo "claret_bridge.c must use a single dlsym vtable lookup (found $DLSYM_CNT)" >&2
             exit 1
           fi
           if grep -nE '"search files"|"open:"|"shell:"|"open config"|"reload config"|hasPrefix:@">"|g_resume_|activateIgnoringOtherApps' blood/mac/bc_panel.m; then
@@ -88,20 +88,20 @@ jobs:
       - name: Verify headless CLI dynamic linkage
         run: |
           set -euo pipefail
-          LIBS="$(otool -L blood/bloodcast | tail -n +2 | awk '{print $1}')"
+          LIBS="$(otool -L blood/claret | tail -n +2 | awk '{print $1}')"
           printf '%s\n' "$LIBS"
           if [[ "$LIBS" != "/usr/lib/libSystem.B.dylib" ]]; then
-            echo "Unexpected linkage in blood/bloodcast" >&2
+            echo "Unexpected linkage in blood/claret" >&2
             exit 1
           fi
 
       - name: Run concurrency and crash-safety suite
-        run: python3 eval/test_concurrency.py blood/bloodcast
+        run: python3 eval/test_concurrency.py blood/claret
 
       - name: Run v1 benchmark and quality suite
         run: |
           set -euo pipefail
-          python3 eval/run_eval.py --passes 2 --iters 20 --include-test --arm blood-v4=blood/bloodcast::--mode::v4
+          python3 eval/run_eval.py --passes 2 --iters 20 --include-test --arm blood-v4=blood/claret::--mode::v4
 
       - name: Run v2 60-case quality suite
         run: |
@@ -117,4 +117,4 @@ jobs:
           ' "$OUT"
 
       - name: Validate Homebrew Cask syntax
-        run: ruby -c Casks/bloodcast.rb
+        run: ruby -c Casks/claret.rb

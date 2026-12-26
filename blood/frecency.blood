@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 
 pub enum FrecencyError {
@@ -269,7 +269,7 @@ pub fn default_query_history_path(home: str) -> str {
     if home.is_empty() {
         return ""
     }
-    std.path.join(home, ".local/state/bloodcast/query_history.tsv")
+    std.path.join(home, ".local/state/claret/query_history.tsv")
 }
 
 pub fn normalize_history_query(raw: str) -> str {
@@ -581,5 +581,5 @@ priv fn default_frecency_path(home: str) -> str {
     if home.is_empty() {
         return ""
     }
-    std.path.join(home, ".local/state/bloodcast/frecency.tsv")
+    std.path.join(home, ".local/state/claret/frecency.tsv")
 }

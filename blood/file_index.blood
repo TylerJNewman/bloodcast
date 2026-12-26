@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 
 pub struct FileIndex {
@@ -669,7 +669,7 @@ priv fn default_files_cache_path(home: str) -> str {
     if home.is_empty() {
         return ""
     }
-    std.path.join(home, ".local/state/bloodcast/files.bin")
+    std.path.join(home, ".local/state/claret/files.bin")
 }
 
 pub fn load_file_index_cache_for(path: str, walk_sig: u64) -> FileIndex needs { std.sys.Fs } {

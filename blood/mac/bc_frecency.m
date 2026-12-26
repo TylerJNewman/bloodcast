@@ -518,7 +518,7 @@ void bc_ui_record_usage_async(
     pthread_mutex_lock(&g_frec_mu);
     if (g_frec_queue == nil) {
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
-        g_frec_queue = dispatch_queue_create("com.bloodcast.frecency", attr);
+        g_frec_queue = dispatch_queue_create("com.tylerjnewman.claret.frecency", attr);
     }
     if (g_frec_group == nil) {
         g_frec_group = dispatch_group_create();

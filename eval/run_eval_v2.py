@@ -298,7 +298,7 @@ def summarize_splits(rows):
 def ensure_state(cases, flow_dir):
     state_path = flow_dir / "_state.json"
     state = {
-        "goal": "Raise BloodCast cross-repo quality (diacritics, macOS NFD, ordering, typo tolerance, noise filtering, 100% negative specificity), close large-corpus latency gaps vs frizbee NEON (13k/47k/69k FileIndex), and cut macOS UI startup latency and resident footprint.",
+        "goal": "Raise Claret cross-repo quality (diacritics, macOS NFD, ordering, typo tolerance, noise filtering, 100% negative specificity), close large-corpus latency gaps vs frizbee NEON (13k/47k/69k FileIndex), and cut macOS UI startup latency and resident footprint.",
         "metrics": [
             {"id": "pass", "label": "Pass", "kind": "binary", "scale": 1, "better": "higher"},
             {"id": "mrr", "label": "MRR@8", "kind": "float", "scale": 1, "better": "higher"},
@@ -338,11 +338,11 @@ def write_variant(flow_dir, variant, rows, errors, traces, summary, change_md=No
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--variant", default="baseline")
-    ap.add_argument("--blood", default=str(ROOT / "blood/bloodcast"))
-    ap.add_argument("--dylib", default=str(ROOT / "blood/libbloodcast_ui.dylib"))
+    ap.add_argument("--blood", default=str(ROOT / "blood/claret"))
+    ap.add_argument("--dylib", default=str(ROOT / "blood/libclaret_ui.dylib"))
     ap.add_argument("--flow-dir", default=str(FLOW_DIR))
     ap.add_argument("--scale-dir", default="")
-    ap.add_argument("--files-cache", default=os.path.expanduser("~/.local/state/bloodcast/files.bin"))
+    ap.add_argument("--files-cache", default=os.path.expanduser("~/.local/state/claret/files.bin"))
     ap.add_argument("--passes", type=int, default=3)
     ap.add_argument("--sanity", action="store_true")
     ap.add_argument("--skip-ui", action="store_true")

@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 
 pub struct CustomCmd {
@@ -30,7 +30,7 @@ pub fn default_config() -> Config {
         accent_rgb: 0u32,
         has_bg: false,
         bg_rgb: 0u32,
-        placeholder: "BloodCast",
+        placeholder: "Claret",
         panel_width: 640u32,
         resume_secs: 10u32,
         default_folders: true,
@@ -44,18 +44,40 @@ pub fn default_config_dir(home: str) -> str {
     if home.is_empty() {
         return ""
     }
-    std.path.join(home, ".config/bloodcast")
+    std.path.join(home, ".config/claret")
 }
 
 pub fn default_config_path(home: str) -> str {
     if home.is_empty() {
         return ""
     }
-    std.path.join(home, ".config/bloodcast/config.tsv")
+    std.path.join(home, ".config/claret/config.tsv")
 }
 
 pub fn default_config_template() -> str {
-    "# BloodCast configuration (~/.config/bloodcast/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in BloodCast.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tBloodCast\n# width\t640\n\n# Seconds to resume last query when reopened after blur or hotkey toggle (0 disables, max 3600)\n# resume_secs\t10\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
+    "# Claret configuration (~/.config/claret/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in Claret.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tClaret\n# width\t640\n\n# Seconds to resume last query when reopened after blur or hotkey toggle (0 disables, max 3600)\n# resume_secs\t10\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
+}
+
+priv fn move_into_place(old_path: str, new_path: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(old_path)? && !std.sys.Fs.exists(new_path)? {
+            ensure_parent_dir(new_path)?
+            std.sys.Fs.rename(old_path, new_path)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn adopt_bloodcast_files(home: str) -> bool needs { std.sys.Fs } {
+    if home.is_empty() {
+        return true
+    }
+    let cfg_ok = move_into_place(std.path.join(home, ".config/bloodcast/config.tsv"), default_config_path(home))
+    let frec_ok = move_into_place(std.path.join(home, ".local/state/bloodcast/frecency.tsv"), std.path.join(home, ".local/state/claret/frecency.tsv"))
+    let qh_ok = move_into_place(std.path.join(home, ".local/state/bloodcast/query_history.tsv"), default_query_history_path(home))
+    cfg_ok && frec_ok && qh_ok
 }
 
 pub fn ensure_config_file(path: str) -> bool needs { std.sys.Fs } {

@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 pub enum ItemAction {
     OpenApp { path: str },

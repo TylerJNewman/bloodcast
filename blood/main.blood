@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 
 priv struct JsonStr {
@@ -235,7 +235,7 @@ priv fn push_tsv_sanitized_bytes(mut b: std.bytes.Bytes, s: [u8]) {
 }
 
 priv fn usage_text() -> str {
-    "Usage:\n  bloodcast --ui [--background] [--frecency PATH]\n  bloodcast (--live | --corpus PATH | --files-cache PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3|v4] (--query Q | --queries JSONL_PATH [--iters N])\n  bloodcast --record ID [--frecency PATH] [--now UNIX_SECS]\n"
+    "Usage:\n  claret --ui [--background] [--frecency PATH]\n  claret (--live | --corpus PATH | --files-cache PATH) [--frecency PATH] [--now UNIX_SECS] [--mode v0|v1|v3|v4] (--query Q | --queries JSONL_PATH [--iters N])\n  claret --record ID [--frecency PATH] [--now UNIX_SECS]\n"
 }
 
 priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.sys.Stdio } fails { std.Malformed } {
