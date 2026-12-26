@@ -1,6 +1,6 @@
 cask "claret" do
-  version "0.8.2"
-  sha256 "666a742d4b92f7ddab3191f21ae93649ec7b183db36dec32356227251600847d"
+  version "0.9.0"
+  sha256 "1ae9fe8e8fea30e9b0bb36a8e1c5e8c23a8481f6b26ad883b73c7c2b60962d15"
 
   url "https://github.com/TylerJNewman/claret/releases/download/v#{version}/Claret-v#{version}-macos-arm64.zip"
   name "Claret"
@@ -31,6 +31,6 @@ cask "claret" do
   caveats <<~EOS
     Claret is ad-hoc signed; this cask clears the quarantine attribute automatically.
     To use Cmd+Space, disable Show Spotlight search in System Settings > Keyboard > Keyboard Shortcuts > Spotlight.
-    Press Cmd+, in Claret (or click Edit Config in the menu bar) to customize theme, hotkey, folders, and commands.
+    Press Cmd+, in Claret (or click Edit Config in the menu bar) to customize look, hotkey, folders, and commands.
   EOS
 end
