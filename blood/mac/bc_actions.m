@@ -464,6 +464,84 @@ int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len) {
     }
 }
 
+static NSString *bc_path_arg(const uint8_t *ptr, size_t len) {
+    NSString *s = ptr != NULL && len > 0 ? [[NSString alloc] initWithBytes:ptr length:len encoding:NSUTF8StringEncoding] : nil;
+    return [s hasPrefix:@"/"] ? s : nil;
+}
+
+uint64_t bc_ui_apps_for_file_copy(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap) {
+    @autoreleasepool {
+        NSString *path = bc_path_arg(path_ptr, path_len);
+        if (path == nil || buf_ptr == NULL) {
+            return 0;
+        }
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        NSURL *file = [NSURL fileURLWithPath:path];
+        NSMutableOrderedSet<NSString *> *apps = [NSMutableOrderedSet orderedSet];
+        NSURL *usual = [ws URLForApplicationToOpenURL:file];
+        if (usual.path != nil) {
+            [apps addObject:usual.path];
+        }
+        for (NSURL *u in [ws URLsForApplicationsToOpenURL:file]) {
+            if (u.path != nil) {
+                [apps addObject:u.path];
+            }
+        }
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        for (NSString *app in apps) {
+            if (lines.count == 8) {
+                break;
+            }
+            if ([app rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location == NSNotFound) {
+                [lines addObject:app];
+            }
+        }
+        NSData *d = [[lines componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+        if (d.length == 0 || d.length > buf_cap) {
+            return 0;
+        }
+        memcpy(buf_ptr, d.bytes, d.length);
+        return (uint64_t)d.length;
+    }
+}
+
+int32_t bc_ui_open_with(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len) {
+    @autoreleasepool {
+        NSString *path = bc_path_arg(path_ptr, path_len);
+        NSString *app = bc_path_arg(app_ptr, app_len);
+        if (path == nil || app == nil) {
+            return -1;
+        }
+        g_launch_gen++;
+        [[NSWorkspace sharedWorkspace] openURLs:@[ [NSURL fileURLWithPath:path] ]
+                           withApplicationAtURL:[NSURL fileURLWithPath:app]
+                                  configuration:[NSWorkspaceOpenConfiguration configuration]
+                              completionHandler:^(NSRunningApplication *opened, NSError *err) {
+            (void)opened;
+            (void)err;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                bc_hide_app_if_panel_hidden();
+            });
+        }];
+        return 0;
+    }
+}
+
+int32_t bc_ui_quit_app(const uint8_t *path_ptr, size_t path_len) {
+    @autoreleasepool {
+        NSString *path = bc_path_arg(path_ptr, path_len);
+        NSString *bundle_id = path != nil ? [NSBundle bundleWithPath:path].bundleIdentifier : nil;
+        if (bundle_id == nil) {
+            return -1;
+        }
+        BOOL asked = NO;
+        for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle_id]) {
+            asked = [app terminate] || asked;
+        }
+        return asked ? 0 : -2;
+    }
+}
+
 int32_t bc_ui_copy_file(const uint8_t *path_ptr, size_t path_len) {
     if (path_ptr == NULL || path_len == 0) {
         return -1;

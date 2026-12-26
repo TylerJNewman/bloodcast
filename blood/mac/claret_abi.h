@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 enum {
-    BC_UI_ABI_VERSION = 9,
+    BC_UI_ABI_VERSION = 10,
 };
 
 enum {
@@ -148,6 +148,9 @@ typedef struct {
     );
     uint64_t (*app_names_copy)(uint8_t *buf_ptr, size_t buf_cap);
     uint64_t (*running_apps_copy)(uint8_t *buf_ptr, size_t buf_cap);
+    uint64_t (*apps_for_file_copy)(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap);
+    int32_t (*open_with)(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len);
+    int32_t (*quit_app)(const uint8_t *path_ptr, size_t path_len);
     void (*shutdown)(void);
 } bc_ui_api_t;
 
@@ -239,6 +242,9 @@ void bc_ui_apps_check_start(
 );
 uint64_t bc_ui_app_names_copy(uint8_t *buf_ptr, size_t buf_cap);
 uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap);
+uint64_t bc_ui_apps_for_file_copy(const uint8_t *path_ptr, size_t path_len, uint8_t *buf_ptr, size_t buf_cap);
+int32_t bc_ui_open_with(const uint8_t *path_ptr, size_t path_len, const uint8_t *app_ptr, size_t app_len);
+int32_t bc_ui_quit_app(const uint8_t *path_ptr, size_t path_len);
 void bc_ui_shutdown(void);
 
 #endif

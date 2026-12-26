@@ -24,7 +24,8 @@ static void p_note(NSString *op, const uint8_t *p, size_t n) {
 }
 #define STUB(n) static int32_t p_##n(const uint8_t *p, size_t l) { p_note(@#n, p, l); return 0; }
 STUB(open_app) STUB(open_path) STUB(open_url) STUB(run_shell_cmd) STUB(open_text_file)
-STUB(reveal_path) STUB(quicklook_path) STUB(copy_text) STUB(copy_file) STUB(search_finder) STUB(run_window_cmd)
+STUB(reveal_path) STUB(quicklook_path) STUB(copy_text) STUB(copy_file) STUB(search_finder) STUB(run_window_cmd) STUB(quit_app)
+static int32_t p_open_with(const uint8_t *p, size_t l, const uint8_t *a, size_t al) { p_note(@"open_with", p, l); p_note(@"with_app", a, al); return 0; }
 
 static double p_ms(void) { return (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - p_t0) / 1e6; }
 static void p_render(uint32_t f) { bc_ui_render_results(f); [g_panel displayIfNeeded]; [CATransaction flush]; p_type_ms = p_ms(); }
@@ -134,7 +135,7 @@ const bc_ui_api_t *bc_ui_api(uint32_t v) {
     if (r == NULL) return NULL;
     t = *r;
 #define SET(n) t.n = p_##n;
-    SET(open_app) SET(open_path) SET(open_url) SET(run_shell_cmd) SET(open_text_file) SET(reveal_path) SET(quicklook_path) SET(copy_text) SET(copy_file) SET(search_finder) SET(run_window_cmd)
+    SET(open_app) SET(open_path) SET(open_url) SET(run_shell_cmd) SET(open_text_file) SET(reveal_path) SET(quicklook_path) SET(copy_text) SET(copy_file) SET(search_finder) SET(run_window_cmd) SET(quit_app) SET(open_with)
     t.init = p_init;
     t.render_results = p_render;
     t.present_panel = p_present;

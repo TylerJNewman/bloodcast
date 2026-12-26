@@ -28,12 +28,14 @@ pub enum SecondaryOp {
     CopyFile,
     QuickLook,
     Tab,
+    Quit,
 }
 
 pub enum PanelMode {
     Hidden { resume_query: str, dismissed_at: u64 },
     Visible { query: str },
     Actions { query: str, row: UiRow },
+    OpenWith { query: str, row: UiRow },
     PickingHotkey,
 }
 
@@ -87,6 +89,8 @@ pub enum LauncherEffect {
     ExecuteSecondary { op: SecondaryOp, row: UiRow, query: str, now_ts: u64 },
     OpenUserConfig,
     RenderActions { row: UiRow },
+    RenderOpenWith { row: UiRow },
+    OpenWithApp { path: str, app: str },
     AskHotkey { message: str },
     SaveHotkey { spec: str },
     Stop,
@@ -258,17 +262,20 @@ pub fn help_rows(mut rows: Vec<UiRow>) {
     rows.clear()
     rows.push(text_row("Search apps and files", "help:open"))
     rows.push(text_row("Switch to a recent app", "help:switch"))
-    rows.push(text_row("Search only files", "help:files"))
-    rows.push(text_row("Browse your folders", "help:folders"))
-    rows.push(text_row("Find a file to preview or copy", "help:actions"))
+    rows.push(text_row("Search files only", "help:files"))
+    rows.push(text_row("Browse folders", "help:folders"))
+    rows.push(text_row("Preview or copy a file", "help:actions"))
     rows.push(text_row("Change Claret's Shortcut", "change shortcut"))
 }
 
-pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
+pub fn action_rows(row: UiRow, running: bool, mut rows: Vec<UiRow>) {
     let caps = row_caps_of(row.kind, row.target)
     rows.clear()
     let first = if (caps & cap_dismiss_on_activate()) != 0u32 { "act:open" } else { "act:stay" }
     rows.push(text_row(if row.kind == 1u8 { "Run" } else { "Open" }, first))
+    if row.kind == 2u8 {
+        rows.push(text_row("Open With…", "act:openwith"))
+    }
     if row.kind == 3u8 {
         rows.push(text_row("Look Inside", "act:browse"))
     }
@@ -284,6 +291,28 @@ pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
     if (caps & cap_copyable()) != 0u32 {
         rows.push(text_row(if row.kind == 1u8 { "Copy Link" } else { "Copy Path" }, "act:copy"))
     }
+    if running && !row.target.ends_with("/Finder.app") {
+        rows.push(text_row("Quit ${row.name}", "act:quit"))
+    }
+}
+
+pub fn app_choice_rows(paths: str, mut rows: Vec<UiRow>) {
+    rows.clear()
+    let lines = paths.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let raw: [u8] = lines[i]
+        let from = raw.len
+        while from > 0u64 && raw[from - 1u64] != 47u8 {
+            from -= 1u64
+        }
+        let end = if lines[i].ends_with(".app") { raw.len - 4u64 } else { raw.len }
+        let name = std.text.from_utf8_lossy(raw[from..end])
+        if !lines[i].is_empty() {
+            rows.push(UiRow { kind: 0u8, name: name.clone(), target: lines[i].clone(), id: "app:${lines[i]}", score: 0, entry_idx: 0u64, mtime: 0u64 })
+        }
+        i += 1u64
+    }
 }
 
 pub fn row_detail_of(kind: u8, target: str) -> str {
@@ -291,11 +320,11 @@ pub fn row_detail_of(kind: u8, target: str) -> str {
     else if target == "search files" { ">" }
     else if target == "open config" { "⌘," }
     else if target == "reload config" { "⌘R" }
-    else if target == "help:open" { "Just start typing" }
+    else if target == "help:open" { "Type part of a name" }
     else if target == "help:switch" { "Shown when Claret opens" }
-    else if target == "help:files" { "or type >" }
-    else if target == "help:folders" { "or type ~/" }
-    else if target == "help:actions" { "then press Command K" }
+    else if target == "help:files" { "Type >" }
+    else if target == "help:folders" { "Type ~/" }
+    else if target == "help:actions" { "Press Command K on a file" }
     else if target == "act:open" { "Return" }
     else if target == "act:browse" { "Tab" }
     else if target == "act:reveal" { "Command Return" }
@@ -331,13 +360,22 @@ pub fn list_note(mode_flags: u32, first: u64, shown: u64, found: u64) -> str {
 }
 
 pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str {
-    if kind == 0u8 { if running { "Return to switch" } else { "Return to open" } }
-    else if kind == 2u8 { "Return to open  ·  Command K for actions" }
+    if (mode_flags & mode_flag_actions()) != 0u32 && kind == 0u8 { "↑↓ to choose  ·  Return to open with this app  ·  Esc to go back" }
+    else if kind == 0u8 {
+        let open = if running { "Return to switch" } else { "Return to open" }
+        if (mode_flags & mode_flag_new_user()) != 0u32 { open } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
+    }
+    else if kind == 2u8 { "Return to open  ·  Command K to preview, copy or more" }
     else if kind == 3u8 {
-        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up  ·  Command K for actions" }
+        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up" }
         else { "Tab to look inside  ·  Return to open in Finder" }
     }
-    else if target.starts_with("act:") { "↑↓ to choose  ·  Return to run  ·  Esc to go back" }
+    else if target.starts_with("act:") {
+        let verb = if target == "act:reveal" { "show it" } else if target == "act:quicklook" { "preview" }
+            else if target == "act:copy" || target == "act:copyfile" { "copy" } else if target == "act:browse" { "look inside" }
+            else if target == "act:openwith" { "pick an app" } else if target == "act:quit" { "quit" } else { "open" }
+        "↑↓ to choose  ·  Return to ${verb}  ·  Esc to go back"
+    }
     else if target == "help:open" { "Return to start searching  ·  Esc to go back" }
     else if target == "help:switch" { "Return to see your recent apps  ·  Esc to go back" }
     else if target == "help:files" { "Return to search files  ·  Esc to go back" }
@@ -352,7 +390,8 @@ priv fn act_icon_of(target: str) -> u32 {
     else if target == "act:quicklook" { 18u32 }
     else if target == "act:copy" { 27u32 }
     else if target == "act:copyfile" { 19u32 }
-    else if target == "act:browse" { 20u32 }
+    else if target == "act:browse" || target == "act:openwith" { 20u32 }
+    else if target == "act:quit" { 14u32 }
     else if target == "help:open" { 23u32 }
     else if target == "help:switch" { 24u32 }
     else if target == "help:files" { 26u32 }
@@ -364,7 +403,7 @@ priv fn act_icon_of(target: str) -> u32 {
 pub fn row_caps_of(kind: u8, target: str) -> u32 {
     let caps: u32 = 0u32
     if kind == 1u8 && target.starts_with("act:") {
-        let stay = if target == "act:browse" || target == "act:stay" { 0u32 } else { cap_dismiss_on_activate() }
+        let stay = if target == "act:browse" || target == "act:openwith" || target == "act:stay" { 0u32 } else { cap_dismiss_on_activate() }
         return stay | cap_revealable() | cap_copyable() | cap_quicklookable() | (act_icon_of(target) << 8u32)
     }
     if row_action_of(kind, target) is .Some(act) {
@@ -514,6 +553,7 @@ priv fn active_query_of(mode: PanelMode) -> str {
     match mode {
         PanelMode.Visible { query } => query.clone(),
         PanelMode.Actions { query, .. } => query.clone(),
+        PanelMode.OpenWith { query, .. } => query.clone(),
         PanelMode.PickingHotkey => "",
         PanelMode.Hidden { .. } => "",
     }
@@ -522,6 +562,7 @@ priv fn active_query_of(mode: PanelMode) -> str {
 priv fn acted_row_of(mode: PanelMode) -> Option<UiRow> {
     match mode {
         PanelMode.Actions { row, .. } => .Some(clone_ui_row(row)),
+        PanelMode.OpenWith { row, .. } => .Some(clone_ui_row(row)),
         _ => .None,
     }
 }
@@ -547,6 +588,7 @@ priv fn secondary_op_of(target: str) -> Option<SecondaryOp> {
     else if target == "act:copy" { .Some(SecondaryOp.Copy) }
     else if target == "act:copyfile" { .Some(SecondaryOp.CopyFile) }
     else if target == "act:browse" { .Some(SecondaryOp.Tab) }
+    else if target == "act:quit" { .Some(SecondaryOp.Quit) }
     else { .None }
 }
 
@@ -603,6 +645,7 @@ priv fn run_secondary(mut state: LauncherState, op: SecondaryOp, row: UiRow, now
         SecondaryOp.Copy => cap_copyable(),
         SecondaryOp.CopyFile => cap_file(),
         SecondaryOp.QuickLook => cap_quicklookable(),
+        SecondaryOp.Quit => cap_revealable(),
         SecondaryOp.Tab => 0u32,
     }
     if (caps & need) != 0u32 {
@@ -774,8 +817,14 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                 }
             } else if row_index < rows.len() {
                 state.cur_ts = now_ts
-                if acted_row_of(state.mode) is .Some(acted) {
-                    if secondary_op_of(rows[row_index].target) is .Some(op) {
+                if state.mode is PanelMode.OpenWith { row, .. } {
+                    close_with(mut state, LauncherEffect.OpenWithApp { path: row.target.clone(), app: rows[row_index].target.clone() }, mut out)
+                } else if acted_row_of(state.mode) is .Some(acted) {
+                    if rows[row_index].target == "act:openwith" {
+                        state.mode = PanelMode.OpenWith { query: active_query_of(state.mode), row: clone_ui_row(acted) }
+                        out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                        out.push(LauncherEffect.RenderOpenWith { row: acted })
+                    } else if secondary_op_of(rows[row_index].target) is .Some(op) {
                         run_secondary(mut state, op, acted, now_ts, mut out)
                     } else {
                         activate_row(mut state, acted, now_ts, mut out)

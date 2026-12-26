@@ -67,6 +67,9 @@ extern service MacUI {
     fn apps_check_start(home: [u8], frec_path: [u8]) = "bc_ui_apps_check_start";
     fn app_names_copy(mut buf: [u8]) -> u64 = "bc_ui_app_names_copy";
     fn running_apps_copy(mut buf: [u8]) -> u64 = "bc_ui_running_apps_copy";
+    fn apps_for_file_copy(path: [u8], mut buf: [u8]) -> u64 = "bc_ui_apps_for_file_copy";
+    fn open_with(path: [u8], app: [u8]) -> i32 = "bc_ui_open_with";
+    fn quit_app(path: [u8]) -> i32 = "bc_ui_quit_app";
     fn shutdown() = "bc_ui_shutdown";
 }
 
@@ -502,8 +505,16 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 LauncherEffect.RenderActions { row } => {
                     MacUI.set_title(row.name)
                     MacUI.set_note("", 0u32, 0u32)
-                    action_rows(row, mut rows)
+                    action_rows(row, row_is_running(row, recent_apps), mut rows)
                     push_ui_rows(rows, recent_apps, false, mode_flag_actions())
+                }
+                LauncherEffect.RenderOpenWith { row } => {
+                    let got = MacUI.apps_for_file_copy(row.target, mut apps_buf.view_of_mut())
+                    app_choice_rows(std.text.from_utf8_lossy(apps_buf.view_of()[0u64..got]), mut rows)
+                    push_ui_rows(rows, recent_apps, false, mode_flag_actions())
+                }
+                LauncherEffect.OpenWithApp { path, app } => {
+                    let _ = MacUI.open_with(path, app)
                 }
                 LauncherEffect.AskHotkey { message } => {
                     rows.clear()
@@ -643,6 +654,9 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                                 row.target
                             }
                             let _ = MacUI.copy_text(copy_val)
+                        }
+                        SecondaryOp.Quit => {
+                            let _ = MacUI.quit_app(row.target)
                         }
                         SecondaryOp.CopyFile => {
                             let _ = MacUI.copy_file(row.target)
