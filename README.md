@@ -42,10 +42,10 @@ brew install --cask TylerJNewman/claret/claret
 
 ### Prebuilt release zip
 
-Download `Claret-v0.8.0-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/claret/releases). The archive is ad-hoc signed and not notarized:
+Download `Claret-v0.8.1-macos-arm64.zip` from [GitHub Releases](https://github.com/TylerJNewman/claret/releases). The archive is ad-hoc signed and not notarized:
 
 ```bash
-unzip Claret-v0.8.0-macos-arm64.zip -d ~/Applications/
+unzip Claret-v0.8.1-macos-arm64.zip -d ~/Applications/
 xattr -dr com.apple.quarantine ~/Applications/Claret.app
 open ~/Applications/Claret.app
 ```

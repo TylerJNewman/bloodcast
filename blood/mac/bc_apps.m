@@ -10,6 +10,7 @@ const char *const BC_APP_DIRS[] = {
 
 static NSString *const BC_FINDER_PATH = @"/System/Library/CoreServices/Finder.app";
 static const NSUInteger BC_MAX_APP_NAMES = 7;
+static const int64_t BC_FOCUS_SETTLE_NS = 250 * (int64_t)NSEC_PER_MSEC;
 
 static pthread_mutex_t g_names_mu = PTHREAD_MUTEX_INITIALIZER;
 static NSData *g_names_blob = nil;
@@ -170,7 +171,12 @@ void bc_apps_track_start(void) {
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *note) {
-        bc_note_active_app(note.userInfo[NSWorkspaceApplicationKey]);
+        NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, BC_FOCUS_SETTLE_NS), dispatch_get_main_queue(), ^{
+            if (app.isActive) {
+                bc_note_active_app(app);
+            }
+        });
     }];
 }
 
@@ -184,7 +190,10 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
         NSSet<NSString *> *known = g_known_paths;
         pthread_mutex_unlock(&g_names_mu);
 
-        bc_note_active_app([NSWorkspace sharedWorkspace].frontmostApplication);
+        NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
+        NSNumber *current = front != nil && front.processIdentifier > 0 && front.processIdentifier != getpid()
+            ? @(front.processIdentifier)
+            : g_mru_pids.firstObject;
         NSMutableDictionary<NSNumber *, NSRunningApplication *> *live = [NSMutableDictionary dictionary];
         NSMutableArray<NSNumber *> *order = [NSMutableArray array];
         for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
@@ -196,7 +205,6 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
                 }
             }
         }
-        NSNumber *current = g_mru_pids.firstObject;
         NSUInteger seen_count = 0;
         for (NSNumber *pid in [g_mru_pids copy]) {
             if (live[pid] != nil) {
@@ -204,6 +212,10 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
             } else {
                 [g_mru_pids removeObject:pid];
             }
+        }
+        if (current != nil && live[current] != nil) {
+            [order removeObject:current];
+            [order insertObject:current atIndex:0];
         }
         NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
         if (current != nil && live[current] == nil) {
