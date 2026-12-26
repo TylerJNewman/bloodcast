@@ -426,7 +426,7 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         query_file_index(fi, recent_fi, boosts, "> /", 8u64, mut m, mut rows)
         assert rows.len() == 0u64
 
-        query_path_dir("", boosts, "~/", 8u64, mut m, mut rows)
+        let _ = query_path_dir("", boosts, "~/", 8u64, mut m, mut rows)
         assert rows.len() == 0u64
 
         assert is_path_query("~")
@@ -435,11 +435,11 @@ test "file index blob parsing, > search, path-aware > dir/file, and ~/ browsing"
         assert !is_path_query("~nope")
         assert !is_path_query(">foo")
 
-        query_path_dir("/home/u", boosts, "~/", 8u64, mut m, mut rows)
+        let _ = query_path_dir("/home/u", boosts, "~/", 8u64, mut m, mut rows)
         assert rows.len() == 2u64
         assert rows[0].kind == 3u8
 
-        query_path_dir("/home/u", boosts, "~/.z", 8u64, mut m, mut rows)
+        let _ = query_path_dir("/home/u", boosts, "~/.z", 8u64, mut m, mut rows)
         assert rows.len() == 1u64
         assert rows[0].name == ".zshrc"
 
@@ -958,7 +958,7 @@ test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to t
     assert shown[1] is LauncherEffect.RenderActions { .. }
     let acts = Vec.new<UiRow>()
     action_rows(rows[0], mut acts)
-    assert acts.len() == 4u64
+    assert acts.len() == 5u64
     assert (row_caps_of(1u8, acts[0].target) & cap_dismiss_on_activate()) != 0u32
     let sticky = Vec.new<UiRow>()
     action_rows(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 1, entry_idx: 0u64, mtime: 0u64 }, mut sticky)
@@ -1075,11 +1075,60 @@ test "browsing a folder lists its folders first, each in name order" {
         let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1000u64)
         let m = fuzzy.Matcher.new(.Insensitive)
         let rows = Vec.with_capacity<UiRow>(8u64)
-        query_path_dir("/home/u", boosts, "~/Work/", 8u64, mut m, mut rows)
+        let _ = query_path_dir("/home/u", boosts, "~/Work/", 8u64, mut m, mut rows)
         assert rows.len() == 4u64
         assert rows[0].name == "apple pies"
         assert rows[1].name == "Zebra"
         assert rows[2].name == "Alpha notes.txt"
         assert rows[3].name == "b.txt"
     }
+}
+
+test "the bottom line says what the keys do for each kind of row" {
+    assert row_keys_of(0u8, "/a.app", true, 0u32) == "Return to switch"
+    assert row_keys_of(0u8, "/a.app", false, 0u32) == "Return to open"
+    assert row_keys_of(2u8, "/a.txt", false, 0u32).ends_with("Command K for actions")
+    assert row_keys_of(3u8, "/a", false, 0u32).starts_with("Tab to look inside")
+    assert row_keys_of(3u8, "/a", false, mode_flag_browsing()).starts_with("Return to look inside")
+    assert row_keys_of(1u8, "help:open", false, 0u32).starts_with("Return to start searching")
+}
+
+test "Return on an empty search opens Finder, and Cmd+K can copy the file itself" {
+    let empty_rows = Vec.new<UiRow>()
+    let st = make_launcher_state("/home/u", default_config(), 1u64, 100u64, 1000u64)
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, empty_rows)
+    let idle = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 4294967295u64, now_ts: 1002u64 }, empty_rows)
+    assert idle.is_empty()
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "> tax" }, empty_rows)
+    let eff = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 4294967295u64, now_ts: 1002u64 }, empty_rows)
+    let asked = false
+    let i: u64 = 0u64
+    while i < eff.len() {
+        if eff[i] is LauncherEffect.SearchFinder { query } {
+            asked = query == "tax"
+        }
+        i += 1u64
+    }
+    assert asked
+
+    let acts = Vec.new<UiRow>()
+    action_rows(UiRow { kind: 2u8, name: "a.txt", target: "/a.txt", id: "file:/a.txt", score: 1, entry_idx: 0u64, mtime: 0u64 }, mut acts)
+    assert acts[3].target == "act:copyfile"
+    assert list_note(mode_flag_browsing(), 8u64, 14u64) == "8 of 14  ·  Type to narrow"
+    assert list_note(mode_flag_browsing(), 3u64, 3u64).is_empty()
+}
+
+test "Return goes into a folder while browsing, and opens it in Finder from a search" {
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 3u8, name: "Trips", target: "/home/u/Trips", id: "dir:/home/u/Trips", score: 1, entry_idx: 0u64, mtime: 0u64 })
+    let st = make_launcher_state("/home/u", default_config(), 1u64, 100u64, 1000u64)
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "~/" }, rows)
+    let inside = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 0u64, now_ts: 1002u64 }, rows)
+    assert inside[0] is LauncherEffect.SyncQuery { query: "~/Trips/", select_all: false }
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "trips" }, rows)
+    let opened = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 0u64, now_ts: 1002u64 }, rows)
+    assert opened[0] is LauncherEffect.HidePanel
+    assert (row_caps_of(3u8, "/home/u/Trips") & cap_file()) != 0u32
+    assert (row_caps_of(0u8, "/Applications/Safari.app") & cap_file()) == 0u32
 }

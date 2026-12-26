@@ -103,13 +103,14 @@ cmd	Sleep Display	shell	pmset displaysleepnow
 |---|---|
 | `Cmd+Space` (fallback `Option+Space`) | Toggle Claret |
 | `Up` / `Down` or `Ctrl+P` / `Ctrl+N` | Move selection |
-| `Return` | Open or switch to app, or open file, folder, or command |
+| `Return` | Open or switch to app, or open file, folder, or command. While browsing, go into a folder. With no match, search in Finder |
 | `>` | Search files |
 | `~/` or `/` | Browse folders live |
 | `Tab` / `Shift+Tab` | Go into a folder, or back up |
 | `Cmd+K` | List everything you can do with the selected row |
 | `Cmd+Y` | Quick Look preview |
 | `Cmd+Return` or `Cmd+Shift+O` | Reveal in Finder |
+| `Cmd+C` | Copy the file or folder itself |
 | `Cmd+Shift+C` | Copy path |
 | `Cmd+1` to `Cmd+8` | Jump to row |
 | `Cmd+R` | Refresh apps, files, and config |

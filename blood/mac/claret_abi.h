@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 enum {
-    BC_UI_ABI_VERSION = 8,
+    BC_UI_ABI_VERSION = 9,
 };
 
 enum {
@@ -27,6 +27,7 @@ enum {
     BC_EV_ACTIONS = 15,
     BC_EV_TAB_BACK = 16,
     BC_EV_HOTKEY = 17,
+    BC_EV_COPY_FILE = 18,
 };
 
 enum {
@@ -44,6 +45,7 @@ enum {
     BC_CAP_TABBABLE = 1u << 4,
     BC_CAP_RUNNING = 1u << 5,
     BC_CAP_SHOWS_HOTKEY = 1u << 6,
+    BC_CAP_FILE = 1u << 7,
 };
 
 enum {
@@ -96,10 +98,13 @@ typedef struct {
         size_t target_len,
         const uint8_t *detail_ptr,
         size_t detail_len,
+        const uint8_t *keys_ptr,
+        size_t keys_len,
         int64_t score
     );
     void (*render_results)(uint32_t mode_flags);
     void (*set_title)(const uint8_t *title_ptr, size_t title_len);
+    void (*set_note)(const uint8_t *note_ptr, size_t note_len);
     void (*show_notice)(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
     int32_t (*try_hotkey)(const uint8_t *spec_ptr, size_t spec_len);
     void (*present_panel)(void);
@@ -113,6 +118,8 @@ typedef struct {
     int32_t (*reveal_path)(const uint8_t *path_ptr, size_t path_len);
     int32_t (*quicklook_path)(const uint8_t *path_ptr, size_t path_len);
     int32_t (*copy_text)(const uint8_t *text_ptr, size_t text_len);
+    int32_t (*copy_file)(const uint8_t *path_ptr, size_t path_len);
+    int32_t (*search_finder)(const uint8_t *query_ptr, size_t query_len);
     int32_t (*run_window_cmd)(const uint8_t *cmd_ptr, size_t cmd_len);
     void (*files_start)(const uint8_t *home_ptr, size_t home_len);
     uint64_t (*files_len)(void);
@@ -182,10 +189,13 @@ void bc_ui_push_result(
     size_t target_len,
     const uint8_t *detail_ptr,
     size_t detail_len,
+    const uint8_t *keys_ptr,
+    size_t keys_len,
     int64_t score
 );
 void bc_ui_render_results(uint32_t mode_flags);
 void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len);
+void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len);
 void bc_ui_show_notice(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
 int32_t bc_ui_try_hotkey(const uint8_t *spec_ptr, size_t spec_len);
 void bc_ui_present_panel(void);
@@ -199,6 +209,8 @@ int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len);
 int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len);
+int32_t bc_ui_copy_file(const uint8_t *path_ptr, size_t path_len);
+int32_t bc_ui_search_finder(const uint8_t *query_ptr, size_t query_len);
 int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len);
 void bc_ui_files_start(const uint8_t *home_ptr, size_t home_len);
 uint64_t bc_ui_files_len(void);

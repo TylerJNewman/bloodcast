@@ -31,9 +31,10 @@ extern service MacUI {
     fn init(open_immediately: u32) -> i32 = "bc_ui_init";
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
-    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], detail: [u8], score: i64) = "bc_ui_push_result";
+    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], detail: [u8], keys: [u8], score: i64) = "bc_ui_push_result";
     fn render_results(mode_flags: u32) = "bc_ui_render_results";
     fn set_title(title: [u8]) = "bc_ui_set_title";
+    fn set_note(note: [u8]) = "bc_ui_set_note";
     fn show_notice(message: [u8], capture: u32) = "bc_ui_show_notice";
     fn try_hotkey(spec: [u8]) -> i32 = "bc_ui_try_hotkey";
     fn present_panel() = "bc_ui_present_panel";
@@ -47,6 +48,8 @@ extern service MacUI {
     fn reveal_path(path: [u8]) -> i32 = "bc_ui_reveal_path";
     fn quicklook_path(path: [u8]) -> i32 = "bc_ui_quicklook_path";
     fn copy_text(text: [u8]) -> i32 = "bc_ui_copy_text";
+    fn copy_file(path: [u8]) -> i32 = "bc_ui_copy_file";
+    fn search_finder(query: [u8]) -> i32 = "bc_ui_search_finder";
     fn run_window_cmd(cmd: [u8]) -> i32 = "bc_ui_run_window_cmd";
     fn files_start(home: [u8]) = "bc_ui_files_start";
     fn files_len() -> u64 = "bc_ui_files_len";
@@ -90,11 +93,23 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
 
 priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, previous_first: bool, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
+    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & mode_flag_browsing()) == 0u32 && !previous_first && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
+    let browsing = (mode_flags & mode_flag_browsing()) != 0u32
+    let file_actions = false
+    let k: u64 = 0u64
+    while k < rows.len() {
+        file_actions = file_actions || rows[k].target == "act:copyfile"
+        k += 1u64
+    }
     let i: u64 = 0u64
     while i < rows.len() {
         let r = rows[i]
-        let caps = row_caps_of(r.kind, r.target) | (if row_is_running(r, recent_apps) { cap_running() } else { 0u32 })
-        MacUI.push_result(r.kind, caps, r.name, r.target, if previous_first && i == 0u64 { "Previous app" } else { row_detail_of(r.kind, r.target) }, r.score)
+        let running = row_is_running(r, recent_apps)
+        let caps = row_caps_of(r.kind, r.target) | (if running { cap_running() } else { 0u32 }) | (if file_actions { cap_file() } else { 0u32 })
+        if browsing && r.kind == 3u8 && (caps & cap_dismiss_on_activate()) != 0u32 {
+            caps -= cap_dismiss_on_activate()
+        }
+        MacUI.push_result(r.kind, caps, r.name, r.target, if previous_first && i == 0u64 { "Previous app" } else { row_detail_of(r.kind, r.target) }, "${choose}${row_keys_of(r.kind, r.target, running, mode_flags)}", r.score)
         i += 1
     }
     MacUI.render_results(mode_flags)
@@ -247,8 +262,12 @@ priv fn render_ui_query(
     let norm_q = if qh.is_empty() { "" } else { normalize_history_query(qstr) }
     let fetch_limit: u64 = if norm_q.is_empty() { 8u64 } else { 24u64 }
     let previous_first = false
-    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else if shows_inline_files(qstr) { mode_flag_inline_files() } else if qstr.is_empty() && boosts.map.len() < new_user_opens() { mode_flag_new_user() } else { 0u32 }
+    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else if shows_inline_files(qstr) { mode_flag_inline_files() } else { 0u32 }
+    if boosts.map.len() < new_user_opens() {
+        mode_flags |= mode_flag_new_user()
+    }
     MacUI.set_title("")
+    let found: u64 = 0u64
     if is_help_query(qstr) {
         help_rows(mut rows)
     } else if qstr.starts_with(">") {
@@ -258,7 +277,7 @@ priv fn render_ui_query(
         }
     } else if is_path_query(qstr) {
         mode_flags |= mode_flag_browsing()
-        query_path_dir(home, boosts, qstr, fetch_limit, mut m, mut rows)
+        found = query_path_dir(home, boosts, qstr, fetch_limit, mut m, mut rows)
         if !norm_q.is_empty() {
             apply_query_history_to_rows(index, false, qh, norm_q, cur_ts, 8u64, mut rows)
         }
@@ -280,6 +299,7 @@ priv fn render_ui_query(
         }
         append_inline_files(mut rows, files)
     }
+    MacUI.set_note(list_note(mode_flags, rows.len(), found))
     push_ui_rows(rows, recent_apps, previous_first, mode_flags)
 }
 
@@ -475,12 +495,14 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 }
                 LauncherEffect.RenderActions { row } => {
                     MacUI.set_title(row.name)
+                    MacUI.set_note("")
                     action_rows(row, mut rows)
                     push_ui_rows(rows, recent_apps, false, mode_flag_actions())
                 }
                 LauncherEffect.AskHotkey { message } => {
                     rows.clear()
                     MacUI.set_title("Press a new shortcut")
+                    MacUI.set_note("")
                     MacUI.show_notice(message, 1u32)
                 }
                 LauncherEffect.SaveHotkey { spec } => {
@@ -600,6 +622,9 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         commit_usage_after_action(frec_path, qh_path, mut frec_table, mut boosts, mut index, mut qh, row, norm_q, rec_qh, ats)
                     }
                 }
+                LauncherEffect.SearchFinder { query } => {
+                    let _ = MacUI.search_finder(query)
+                }
                 LauncherEffect.ExecuteSecondary { op, row, query, now_ts: ats } => {
                     match op {
                         SecondaryOp.QuickLook => {
@@ -612,6 +637,9 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                                 row.target
                             }
                             let _ = MacUI.copy_text(copy_val)
+                        }
+                        SecondaryOp.CopyFile => {
+                            let _ = MacUI.copy_file(row.target)
                         }
                         SecondaryOp.Reveal => {
                             let rrc = MacUI.reveal_path(row.target)

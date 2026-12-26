@@ -1747,10 +1747,10 @@ pub fn query_path_dir(
     limit: u64,
     mut m: fuzzy.Matcher,
     mut out: Vec<UiRow>,
-) needs { std.sys.Fs } {
+) -> u64 needs { std.sys.Fs } {
     out.clear()
     if limit == 0u64 {
-        return
+        return 0u64
     }
     let expanded = std.bytes.Bytes.with_capacity(raw_q.len() + home.len() + 4u64)
     let qb_raw: [u8] = raw_q
@@ -1761,7 +1761,7 @@ pub fn query_path_dir(
             hlen -= 1u64
         }
         if hlen == 0u64 {
-            return
+            return 0u64
         }
         expanded.push_bytes(hb[0u64..hlen])
         if qb_raw.len > 1u64 {
@@ -1796,7 +1796,7 @@ pub fn query_path_dir(
     let list = try {
         std.sys.Fs.list(dir_s)?
     } catch {
-        std.sys.IoError { .. } => return,
+        std.sys.IoError { .. } => return 0u64,
     }
 
     let norm = std.bytes.Bytes.with_capacity(64u64)
@@ -1807,6 +1807,7 @@ pub fn query_path_dir(
     let lqb = norm.view_of()
     let id_scratch = std.bytes.Bytes.with_capacity(256u64)
 
+    let found: u64 = 0u64
     let i: u64 = 0u64
     while i < list.len() {
         let item = list[i]
@@ -1854,6 +1855,8 @@ pub fn query_path_dir(
             entry_idx: 0xFFFFFFFFFFFFFFFFu64,
             mtime: 0u64,
         }, limit, true)
+        found += 1u64
         i += 1
     }
+    found
 }
