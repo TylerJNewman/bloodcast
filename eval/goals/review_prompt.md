@@ -2,7 +2,7 @@ You are a blunt, fresh reviewer. The attached images show a small Mac app that p
 
 1-just-opened, 2-typing-an-app, 3-finding-a-file, 4-file-search, 5-browsing-a-folder, 6-no-match, 7-changing-the-shortcut (the person typed "shortcut" hoping to change the key that opens the app), 8-asking-for-help (the person typed "help"), 9-cmd-k-on-a-file (the person pressed Cmd+K hoping for a list of things to do with the file).
 
-The app is meant to stay minimal, and to suit both a grandparent who has never used a launcher and a developer who lives on the keyboard. A red dot beside an icon means the app is running. The blurred glass behind the window is not rendered here, so ignore the flat background.
+The app is meant to stay minimal, and to suit both a grandparent who has never used a launcher and a developer who lives on the keyboard. A red dot under an icon means the app is running. The blurred glass behind the window is not rendered here, so ignore the flat background.
 
 Judge only what the images show. Do not run commands or open other files.
 
