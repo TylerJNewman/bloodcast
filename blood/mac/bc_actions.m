@@ -311,7 +311,8 @@ int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
                 task.standardError = devNull;
                 NSError *err = nil;
                 NSDate *began = [NSDate date];
-                NSString *asks = [script containsString:@"System Events"]
+                BOOL needs_permission = [script containsString:@"System Events"];
+                NSString *asks = needs_permission
                     ? @"To do that, allow Claret under Privacy & Security, Automation."
                     : @"That command did not work.";
                 if (![task launchAndReturnError:&err]) {
@@ -319,7 +320,7 @@ int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
                     return;
                 }
                 [task waitUntilExit];
-                if (task.terminationStatus != 0 && -began.timeIntervalSinceNow < 5.0) {
+                if (task.terminationStatus != 0 && (needs_permission || -began.timeIntervalSinceNow < 5.0)) {
                     bc_fail(gen, asks);
                 }
             }
