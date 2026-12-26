@@ -1114,7 +1114,7 @@ test "Return on an empty search opens Finder, and Cmd+K can copy the file itself
     let acts = Vec.new<UiRow>()
     action_rows(UiRow { kind: 2u8, name: "a.txt", target: "/a.txt", id: "file:/a.txt", score: 1, entry_idx: 0u64, mtime: 0u64 }, mut acts)
     assert acts[3].target == "act:copyfile"
-    assert list_note(mode_flag_browsing(), 6u64, 8u64, 14u64) == "7–14 of 14  ·  ↑↓ for more"
+    assert list_note(mode_flag_browsing(), 6u64, 8u64, 14u64) == "7–14 of 14"
     assert list_note(mode_flag_browsing(), 0u64, 3u64, 3u64).is_empty()
 }
 

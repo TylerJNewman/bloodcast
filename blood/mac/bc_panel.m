@@ -111,6 +111,7 @@ static NSTextField *g_search_field = nil;
 static NSTextField *g_empty_label = nil;
 static NSTextField *g_hint_label = nil;
 static NSTextField *g_keys_label = nil;
+static NSTextField *g_opens_label = nil;
 static NSString *g_note = @"";
 static NSView *g_divider_bottom = nil;
 static NSMutableArray<NSString *> *g_result_keys = nil;
@@ -507,14 +508,24 @@ static NSString *bc_display_parent_path(NSString *target) {
 }
 
 static NSString *bc_date_words(int64_t secs) {
-    static NSDateFormatter *fmt = nil;
-    if (fmt == nil) {
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.dateStyle = NSDateFormatterMediumStyle;
-        fmt.timeStyle = NSDateFormatterNoStyle;
-        fmt.doesRelativeDateFormatting = YES;
+    static NSDateFormatter *near = nil, *this_year = nil, *older = nil;
+    if (near == nil) {
+        near = [[NSDateFormatter alloc] init];
+        near.dateStyle = NSDateFormatterMediumStyle;
+        near.timeStyle = NSDateFormatterNoStyle;
+        near.doesRelativeDateFormatting = YES;
+        this_year = [[NSDateFormatter alloc] init];
+        [this_year setLocalizedDateFormatFromTemplate:@"MMMd"];
+        older = [[NSDateFormatter alloc] init];
+        [older setLocalizedDateFormatFromTemplate:@"MMMdy"];
     }
-    return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)secs]];
+    NSDate *d = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)secs];
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    if ([cal isDateInToday:d] || [cal isDateInYesterday:d]) {
+        return [near stringFromDate:d];
+    }
+    BOOL same_year = [cal isDate:d equalToDate:[NSDate date] toUnitGranularity:NSCalendarUnitYear];
+    return [(same_year ? this_year : older) stringFromDate:d];
 }
 
 static NSString *bc_row_detail(uint32_t i) {
@@ -525,7 +536,7 @@ static NSString *bc_row_detail(uint32_t i) {
         return @"";
     }
     NSString *path = bc_display_parent_path(g_result_targets[i]);
-    return (int32_t)i == g_selected && g_result_dates[i] != nil
+    return g_result_dates[i] != nil
         ? [NSString stringWithFormat:@"%@  ·  %@", path, g_result_dates[i]]
         : path;
 }
@@ -789,10 +800,9 @@ static NSString *bc_hotkey_words(void) {
 
 static NSAttributedString *bc_welcome_text(void) {
     NSString *help = @"Type “help” for tips";
-    NSString *rest = g_hotkey_label.length > 0 ? [NSString stringWithFormat:@"%@ opens Claret  ·  %@", bc_hotkey_words(), help] : help;
     BOOL running = (g_result_caps[0] & BC_CAP_RUNNING) != 0u;
     NSMutableAttributedString *s = [[NSMutableAttributedString alloc]
-        initWithString:running ? [@"●  Running  ·  " stringByAppendingString:rest] : rest
+        initWithString:running ? [@"●  Running  ·  " stringByAppendingString:help] : help
             attributes:@{ NSFontAttributeName: g_keys_label.font, NSForegroundColorAttributeName: g_keys_label.textColor }];
     if (running) {
         [s addAttributes:@{
@@ -814,6 +824,12 @@ static void bc_layout_footer(void) {
     CGFloat w = ceil(g_keys_label.intrinsicContentSize.width) + 4.0;
     g_keys_label.frame = NSMakeRect(g_panel_w - 22.0 - w, 8, w, 16);
     BOOL welcome = (g_mode_flags & BC_MODE_NEW_USER) != 0u && g_result_count > 0 && !bc_has_query_text();
+    g_opens_label.hidden = !welcome || g_hotkey_label.length == 0;
+    if (!g_opens_label.hidden) {
+        g_opens_label.stringValue = [@"Open with " stringByAppendingString:bc_hotkey_words()];
+        CGFloat ow = ceil(g_opens_label.intrinsicContentSize.width) + 4.0;
+        g_opens_label.frame = NSMakeRect(g_panel_w - 22.0 - ow, NSMidY(g_search_field.frame) - 7.0, ow, 16);
+    }
     if (welcome) {
         g_hint_label.attributedStringValue = bc_welcome_text();
     } else {
@@ -889,7 +905,7 @@ static BOOL bc_has_selection(void) {
 
 static void bc_apply_placeholder(void) {
     NSString *ph = g_title.length > 0 ? g_title : ([NSString stringWithUTF8String:g_cfg_placeholder] ?: @"");
-    CGFloat a = g_theme.is_light ? 0.72 : 0.62;
+    CGFloat a = g_theme.is_light ? 0.85 : 0.8;
     g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
         initWithString:ph
             attributes:@{
@@ -1581,6 +1597,7 @@ static void bc_apply_theme_to_views(void) {
     if (g_hint_label != nil) {
         g_hint_label.textColor = g_empty_label.textColor;
         g_keys_label.textColor = g_empty_label.textColor;
+        g_opens_label.textColor = g_empty_label.textColor;
         bc_layout_footer();
     }
     if (g_droplet_view != nil) {
@@ -1769,6 +1786,10 @@ static void bc_build_panel(void) {
     g_keys_label = [NSTextField labelWithString:@""];
     g_keys_label.font = g_hint_label.font;
     [vev addSubview:g_keys_label];
+    g_opens_label = [NSTextField labelWithString:@""];
+    g_opens_label.font = g_hint_label.font;
+    g_opens_label.hidden = YES;
+    [vev addSubview:g_opens_label];
 
     g_empty_label = [NSTextField labelWithString:@""];
     g_empty_label.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
