@@ -138,7 +138,6 @@ typedef struct {
     char *rel;
     uint8_t depth;
     uint8_t max_depth;
-    uint8_t stat_depth;
 } bc_bfs_item_t;
 
 static void bc_write_files_cache_bg(const char *home, size_t hlen, uint64_t walk_sig, const uint8_t *blob, size_t blob_len) {
@@ -181,18 +180,18 @@ static void bc_run_file_walk(const char *home) {
         return;
     }
 
-    struct { const char *sub; uint8_t max_d; uint8_t stat_d; } roots[] = {
-        { "Desktop", 6, 3 },
-        { "Downloads", 6, 3 },
-        { "Documents", 6, 2 },
-        { "Pictures", 5, 2 },
-        { "Movies", 5, 2 },
-        { "Music", 5, 2 },
-        { "Projects", 6, 2 },
-        { "Developer", 6, 2 },
-        { "code", 6, 0 },
-        { "Library/Mobile Documents/com~apple~CloudDocs", 5, 1 },
-        { NULL, 0, 0 }
+    struct { const char *sub; uint8_t max_d; } roots[] = {
+        { "Desktop", 6 },
+        { "Downloads", 6 },
+        { "Documents", 6 },
+        { "Pictures", 5 },
+        { "Movies", 5 },
+        { "Music", 5 },
+        { "Projects", 6 },
+        { "Developer", 6 },
+        { "code", 6 },
+        { "Library/Mobile Documents/com~apple~CloudDocs", 5 },
+        { NULL, 0 }
     };
 
     int root_fds[64];
@@ -230,7 +229,7 @@ static void bc_run_file_walk(const char *home) {
         count = 1;
         char *home_rel = strdup("");
         if (home_rel != NULL) {
-            q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, home_rel, 0, 1, 0 };
+            q[q_tail++] = (bc_bfs_item_t){ 0u, home_fd, home_rel, 0, 1 };
         }
 
         for (int r = 0; roots[r].sub != NULL && count < MAX_ENTRIES && n_root_fds < 64; r++) {
@@ -272,7 +271,7 @@ static void bc_run_file_walk(const char *home) {
             }
             char *rrel = strdup("");
             if (rrel == NULL) break;
-            q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d, roots[r].stat_d };
+            q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, is_direct_child ? 1 : 0, roots[r].max_d };
         }
     }
 
@@ -338,7 +337,7 @@ static void bc_run_file_walk(const char *home) {
         }
         char *rrel = strdup("");
         if (rrel == NULL) break;
-        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, direct_under_home ? 1 : 0, 5, 2 };
+        q[q_tail++] = (bc_bfs_item_t){ root_idx, rfd, rrel, direct_under_home ? 1 : 0, 5 };
     }
 
     while (q_head < q_tail && count < MAX_ENTRIES && !atomic_load(&g_should_stop)) {
@@ -415,7 +414,7 @@ static void bc_run_file_walk(const char *home) {
             }
 
             int is_pkg = (is_dir && bc_is_pkg_dir(nm, nlen));
-            if (mtime == 0 && cur.depth < cur.stat_depth && !bc_is_media_library(nm, nlen)) {
+            if (mtime == 0 && !bc_is_media_library(nm, nlen)) {
                 struct stat st;
                 if (fstatat(dirfd(dir), nm, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mtime > 0) {
                     mtime = (uint64_t)st.st_mtime;
@@ -455,7 +454,7 @@ static void bc_run_file_walk(const char *home) {
                             q = nq;
                             q_cap = ncap;
                         }
-                        q[q_tail++] = (bc_bfs_item_t){ entry_idx, cur.root_fd, nrel, (uint8_t)(cur.depth + 1), cur.max_depth, cur.stat_depth };
+                        q[q_tail++] = (bc_bfs_item_t){ entry_idx, cur.root_fd, nrel, (uint8_t)(cur.depth + 1), cur.max_depth };
                     }
                 }
             }

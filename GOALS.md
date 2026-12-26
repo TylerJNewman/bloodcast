@@ -62,5 +62,8 @@ Reviews: Astra 6, 6.5, 5.5 and 6, Opus 5.5 and 5.5. The first four read in full 
 |---|---:|---:|---:|---:|---:|---:|---:|
 | v0.8.2 | 6 of 16 | 34 of 45 | 5.5 | 2.2 ms | 14.2 ms | 0.73 MB | 18.3 MB |
 | Round 1 | 16 of 16 | 34 of 45 | 7 | 1.8 ms | 11.1 ms | 0.75 MB | 18.3 MB |
+| Round 2 | 16 of 16 | 45 of 45 | 7.5 | 2.0 ms | 10.8 ms | 0.76 MB | 18.4 MB |
 
 Round 1 added help, picking a new shortcut in the window, actions on Cmd+K, a search box that says what to type, spoken rows for VoiceOver, and file search up to 200,000 files. Reviews: Astra 7.5 and 7.5, Opus 7 and 7. All four said that the opening list looks alphabetical instead of showing recent apps first, and that a file row does not hint at Cmd+K. Three named the weak scattered matches for "cal", and three the folder path repeated on every row while browsing.
+
+Round 2 taught file search to match whole words, short forms, joined names, typos, month names, kinds of file such as "photo", and folder names together, and to put the newest version first. The scan now records when every file last changed. The opening list starts with the apps used most recently, a selected file mentions Cmd+K, weak app matches are dropped, and folders list in name order. With 198,000 files on a busy Mac, eight searches took 5 to 37 ms. Reviews: Astra 7.5 and 7.5, Opus 7.5 and 7.5. All four said that help tips look like commands, and that a selected folder does not say what Return does. All four also asked for a clearer hint on the opening screen, and two called the red running dots unclear.

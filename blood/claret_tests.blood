@@ -711,6 +711,7 @@ test "query history normalization, exact vs prefix boosting, 500-row cap, and re
                 id: "app:${std.text.from_utf8_lossy(idx.targets.view_of()[e.target_start.to_u64()..e.target_start.to_u64() + e.target_len.to_u64()])}",
                 score: h.score,
                 entry_idx: h.idx,
+                mtime: 0u64,
             })
             ri += 1u64
         }
@@ -770,9 +771,9 @@ test "LauncherMachine transitions: atomic open order, 10s resume, recent throttl
     assert e_expired[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
 
     let rows = Vec.new<UiRow>()
-    rows.push(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 900, entry_idx: 0u64 })
-    rows.push(UiRow { kind: 0u8, name: "Google Chrome", target: "/Applications/Google Chrome.app", id: "app:/Applications/Google Chrome.app", score: 1000, entry_idx: 1u64 })
-    rows.push(UiRow { kind: 1u8, name: "GitHub", target: "open:https://github.com", id: "cmd:GitHub", score: 800, entry_idx: 2u64 })
+    rows.push(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 900, entry_idx: 0u64, mtime: 0u64 })
+    rows.push(UiRow { kind: 0u8, name: "Google Chrome", target: "/Applications/Google Chrome.app", id: "app:/Applications/Google Chrome.app", score: 1000, entry_idx: 1u64, mtime: 0u64 })
+    rows.push(UiRow { kind: 1u8, name: "GitHub", target: "open:https://github.com", id: "cmd:GitHub", score: 800, entry_idx: 2u64, mtime: 0u64 })
 
     let sf_caps = row_caps_of(1u8, "search files")
     assert (sf_caps & cap_dismiss_on_activate()) == 0u32
@@ -855,7 +856,7 @@ test "the previous app leads the empty list and running apps are marked" {
         recent.push("/Applications/Alpha.app")
         recent.push("/opt/Unknown.app")
         recent.push("/Applications/Zulu.app")
-        put_previous_app_first(idx, recent, mut rows)
+        put_recent_apps_first(idx, recent, mut rows)
         assert rows[0].name == "Zulu"
         assert rows[1].name == "Alpha"
         assert rows.len() <= max_result_rows()
@@ -868,12 +869,12 @@ test "inline files keep only strong matches below apps within eight rows" {
     let rows = Vec.new<UiRow>()
     let i: u64 = 0u64
     while i < 8u64 {
-        rows.push(UiRow { kind: 0u8, name: "App ${i}", target: "/Applications/${i}.app", id: "app:${i}", score: 500, entry_idx: i })
+        rows.push(UiRow { kind: 0u8, name: "App ${i}", target: "/Applications/${i}.app", id: "app:${i}", score: 500, entry_idx: i, mtime: 0u64 })
         i += 1u64
     }
     let files = Vec.new<UiRow>()
-    files.push(UiRow { kind: 2u8, name: "invoice.pdf", target: "/a/invoice.pdf", id: "file:/a/invoice.pdf", score: 460, entry_idx: 0u64 })
-    files.push(UiRow { kind: 2u8, name: "weak.md", target: "/a/weak.md", id: "file:/a/weak.md", score: 90, entry_idx: 0u64 })
+    files.push(UiRow { kind: 2u8, name: "invoice.pdf", target: "/a/invoice.pdf", id: "file:/a/invoice.pdf", score: 460, entry_idx: 0u64, mtime: 0u64 })
+    files.push(UiRow { kind: 2u8, name: "weak.md", target: "/a/weak.md", id: "file:/a/weak.md", score: 90, entry_idx: 0u64, mtime: 0u64 })
     append_inline_files(mut rows, files)
     assert rows.len() == 8u64
     assert rows[6].kind == 0u8
@@ -950,7 +951,7 @@ test "Shift+Tab goes up one folder and stops at the top" {
 test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to the search" {
     let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
     let rows = Vec.new<UiRow>()
-    rows.push(UiRow { kind: 2u8, name: "a.txt", target: "/home/u/a.txt", id: "file:/home/u/a.txt", score: 1, entry_idx: 0u64 })
+    rows.push(UiRow { kind: 2u8, name: "a.txt", target: "/home/u/a.txt", id: "file:/home/u/a.txt", score: 1, entry_idx: 0u64, mtime: 0u64 })
     let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
     let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "a.txt" }, rows)
     let shown = step_launcher(mut st, LauncherEvent.ShowActions { row_index: 0u64 }, rows)
@@ -960,7 +961,7 @@ test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to t
     assert acts.len() == 4u64
     assert (row_caps_of(1u8, acts[0].target) & cap_dismiss_on_activate()) != 0u32
     let sticky = Vec.new<UiRow>()
-    action_rows(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 1, entry_idx: 0u64 }, mut sticky)
+    action_rows(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 1, entry_idx: 0u64, mtime: 0u64 }, mut sticky)
     assert (row_caps_of(1u8, sticky[0].target) & cap_dismiss_on_activate()) == 0u32
     let back = step_launcher(mut st, LauncherEvent.Back, acts)
     assert back[0] is LauncherEffect.SyncQuery { query: "a.txt", select_all: false }
@@ -983,7 +984,7 @@ test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to t
 test "Change Shortcut asks again for unsafe keys and saves safe ones only while asking" {
     let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
     let rows = Vec.new<UiRow>()
-    rows.push(UiRow { kind: 1u8, name: "Change Shortcut", target: "change shortcut", id: "cmd:Change Shortcut", score: 1, entry_idx: 0u64 })
+    rows.push(UiRow { kind: 1u8, name: "Change Shortcut", target: "change shortcut", id: "cmd:Change Shortcut", score: 1, entry_idx: 0u64, mtime: 0u64 })
     let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
     let early = step_launcher(mut st, LauncherEvent.HotkeyPicked { spec: "opt+cmd+k" }, rows)
     assert early.is_empty()
@@ -993,4 +994,92 @@ test "Change Shortcut asks again for unsafe keys and saves safe ones only while 
     assert again[0] is LauncherEffect.AskHotkey { .. }
     let good = step_launcher(mut st, LauncherEvent.HotkeyPicked { spec: "opt+cmd+k" }, rows)
     assert good[0] is LauncherEffect.SaveHotkey { spec: "opt+cmd+k" }
+}
+
+test "file search matches whole words, short forms, typos, months, kinds and the newest version" {
+    provide { std.sys.MemFs } {
+        let blob = std.bytes.Bytes.new()
+        push_u32_le_test(mut blob, 13u32)
+        push_file_rec_test(mut blob, 0xFFFFFFFFu32, 0u8, 1u8, 0u64, "/home/u")
+        push_file_rec_test(mut blob, 0u32, 1u8, 1u8, 900u64, "Orchard")
+        push_file_rec_test(mut blob, 0u32, 1u8, 1u8, 900u64, "Trips")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 100u64, "Harvest Plan 2024.xlsx")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 300u64, "Harvest Plan 2026.xlsx")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 200u64, "Harvest Plan 2025.xlsx")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 800u64, "Harvest Plan Ideas.txt")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 50u64, "water-bill-2026-04.pdf")
+        push_file_rec_test(mut blob, 1u32, 2u8, 0u8, 60u64, "water-bill-2026-05.pdf")
+        push_file_rec_test(mut blob, 2u32, 2u8, 0u8, 70u64, "Harbor.mov")
+        push_file_rec_test(mut blob, 2u32, 2u8, 0u8, 75u64, "Harbor.txt")
+        push_file_rec_test(mut blob, 2u32, 2u8, 0u8, 80u64, "Salt & Pepper.txt")
+        push_file_rec_test(mut blob, 2u32, 2u8, 0u8, 90u64, "seatingChartDraft.key")
+        let fi = parse_file_index_blob(blob.view_of())
+        assert fi.name_start.len() == 13u64
+        let none = empty_file_index()
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1000u64)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+
+        query_file_index(fi, none, boosts, "harvest plan", 8u64, mut m, mut rows)
+        assert rows[0].name == "Harvest Plan 2026.xlsx"
+        assert rows[1].name == "Harvest Plan 2025.xlsx"
+        query_file_index(fi, none, boosts, "plan harv", 8u64, mut m, mut rows)
+        assert rows[0].score >= min_inline_file_score()
+        query_file_index(fi, none, boosts, "water bill april", 8u64, mut m, mut rows)
+        assert rows[0].name == "water-bill-2026-04.pdf"
+        query_file_index(fi, none, boosts, "harbor video", 8u64, mut m, mut rows)
+        assert rows[0].name == "Harbor.mov"
+        query_file_index(fi, none, boosts, "trips harbor", 8u64, mut m, mut rows)
+        assert rows[0].name == "Harbor.txt"
+        query_file_index(fi, none, boosts, "salt and pepper", 8u64, mut m, mut rows)
+        assert rows[0].name == "Salt & Pepper.txt"
+        query_file_index(fi, none, boosts, "seating chart", 8u64, mut m, mut rows)
+        assert rows[0].name == "seatingChartDraft.key"
+        query_file_index(fi, none, boosts, "harvset plann", 8u64, mut m, mut rows)
+        assert rows[0].name == "Harvest Plan 2026.xlsx"
+        query_file_index(fi, none, boosts, "harvest plan 2031", 8u64, mut m, mut rows)
+        assert rows.is_empty()
+    }
+}
+
+test "app matches drop scattered letters, prefer built-in apps, and the opening list drops unused ones" {
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 0u8, name: "calibre", target: "/Applications/calibre.app", id: "a", score: 348, entry_idx: 0u64, mtime: 0u64 })
+    rows.push(UiRow { kind: 0u8, name: "Calendar", target: "/System/Applications/Calendar.app", id: "b", score: 348, entry_idx: 1u64, mtime: 0u64 })
+    rows.push(UiRow { kind: 0u8, name: "Codex Panel", target: "/Applications/Codex Panel.app", id: "c", score: 60, entry_idx: 2u64, mtime: 0u64 })
+    tidy_app_rows("cal", mut rows)
+    assert rows.len() == 2u64
+    assert rows[0].name == "Calendar"
+
+    let recent = Vec.new<str>()
+    let opening = Vec.new<UiRow>()
+    let i: u64 = 0u64
+    while i < 6u64 {
+        opening.push(UiRow { kind: 0u8, name: "App ${i}", target: "/${i}.app", id: "app:${i}", score: if i == 5u64 { 90 } else { 0 }, entry_idx: i, mtime: 0u64 })
+        if i < 4u64 {
+            recent.push("/${i}.app")
+        }
+        i += 1u64
+    }
+    drop_unused_rows(recent, mut opening)
+    assert opening.len() == 5u64
+    assert opening[4].name == "App 5"
+}
+
+test "browsing a folder lists its folders first, each in name order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/u/Work/Zebra")?
+        std.sys.Fs.make_dir_all("/home/u/Work/apple pies")?
+        std.sys.Fs.write("/home/u/Work/b.txt", std.bytes.of_str("x"))?
+        std.sys.Fs.write("/home/u/Work/Alpha notes.txt", std.bytes.of_str("x"))?
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1000u64)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+        query_path_dir("/home/u", boosts, "~/Work/", 8u64, mut m, mut rows)
+        assert rows.len() == 4u64
+        assert rows[0].name == "apple pies"
+        assert rows[1].name == "Zebra"
+        assert rows[2].name == "Alpha notes.txt"
+        assert rows[3].name == "b.txt"
+    }
 }

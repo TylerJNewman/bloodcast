@@ -548,6 +548,7 @@ pub fn apply_query_history_to_rows(
                                 id: eid,
                                 score: 600 + qb + e.frecency_boost,
                                 entry_idx: ei,
+                                mtime: 0u64,
                             })
                             break
                         }
