@@ -555,15 +555,8 @@ uint32_t bc_ui_persist_errors(void) {
 
 static void bc_run_apps_check_bg(const char *home, const char *frec_path) {
     uint64_t apps_h = 14695981039346656037ULL;
-    static const char *DIRS[] = {
-        "/Applications",
-        "/System/Applications",
-        "/System/Applications/Utilities",
-        "/Applications/Utilities",
-        NULL
-    };
-    for (int i = 0; DIRS[i] != NULL; i++) {
-        uint64_t s = bc_stat_stamp(DIRS[i]);
+    for (int i = 0; BC_APP_DIRS[i] != NULL; i++) {
+        uint64_t s = bc_stat_stamp(BC_APP_DIRS[i]);
         apps_h = bc_fnv1a_mix(apps_h, &s, sizeof(s));
     }
     if (home != NULL && home[0] != '\0') {
@@ -575,7 +568,9 @@ static void bc_run_apps_check_bg(const char *home, const char *frec_path) {
     }
     uint64_t frec_s = (frec_path != NULL && frec_path[0] != '\0') ? bc_stat_stamp(frec_path) : 0ULL;
 
-    int changed = 0;
+    int names_changed = bc_apps_refresh_names(home);
+
+    int changed = names_changed;
     pthread_mutex_lock(&g_apps_mu);
     if (!g_apps_stamp_init) {
         g_last_apps_stamp = apps_h;
@@ -588,7 +583,7 @@ static void bc_run_apps_check_bg(const char *home, const char *frec_path) {
                             frec_s != g_own_frec_stamp);
         g_last_apps_stamp = apps_h;
         g_last_frec_stamp = frec_s;
-        changed = (apps_changed || frec_changed) ? 1 : 0;
+        changed = (names_changed || apps_changed || frec_changed) ? 1 : 0;
     }
     g_apps_checking = 0;
     pthread_mutex_unlock(&g_apps_mu);

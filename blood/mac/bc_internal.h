@@ -58,6 +58,10 @@ void bc_ql_begin_panel(id panel);
 void bc_ql_end_panel(id panel);
 void bc_ql_close_if_visible(void);
 void bc_ql_handle_resign_active(void);
+extern const char *const BC_APP_DIRS[];
+int bc_apps_refresh_names(const char *home);
+void bc_apps_track_start(void);
+void bc_apps_shutdown(void);
 void bc_walker_shutdown(void);
 void bc_frecency_shutdown(void);
 

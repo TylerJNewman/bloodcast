@@ -549,7 +549,7 @@ test "load_live_index includes Edit Config, Reload Config, and custom commands w
         let tbl = Map.new<str, FrecencyStat>()
         tbl.insert("cmd:Open Linear", FrecencyStat { count: 20u64, last_ts: 1798145000u64 })
         let boosts = make_boost_lookup(tbl, 1798145000u64)
-        let idx = load_live_index("/home/u", cfg, boosts)
+        let idx = load_live_index("/home/u", cfg, boosts, Map.new<str, Vec<str>>())
         let m = fuzzy.Matcher.new(.Insensitive)
         let scratch = make_query_scratch()
         let top = Vec.with_capacity<Hit>(8u64)
@@ -800,4 +800,96 @@ test "LauncherMachine transitions: atomic open order, 10s resume, recent throttl
 
     let e_after_act = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1038u64, cfg_stamp: 100u64 }, empty_rows)
     assert e_after_act[0] is LauncherEffect.SyncQuery { query: "", select_all: false }
+}
+
+test "apps match their shown name and old names once, and Finder is listed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/Applications/Cursor.app")?
+        std.sys.Fs.make_dir_all("/Applications/Grok Bot.app")?
+        let app_names = parse_app_names("/Applications/Cursor.app\tGrok Build\tCursor\nbroken line\n")
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1798145000u64)
+        let idx = load_live_index("/home/u", default_config(), boosts, app_names)
+        let m = fuzzy.Matcher.new(.Insensitive)
+        let scratch = make_query_scratch()
+        let top = Vec.with_capacity<Hit>(24u64)
+        let rows = Vec.with_capacity<UiRow>(24u64)
+
+        query_index(idx, "cursor", 24u64, 4u8, mut m, mut scratch, mut top)
+        populate_rows_from_hits(idx, top, mut rows)
+        assert rows[0].name == "Grok Build"
+        assert rows[0].target == "/Applications/Cursor.app"
+
+        query_index(idx, "grok build", 24u64, 4u8, mut m, mut scratch, mut top)
+        populate_rows_from_hits(idx, top, mut rows)
+        assert rows[0].target == "/Applications/Cursor.app"
+
+        query_index(idx, "r", 24u64, 4u8, mut m, mut scratch, mut top)
+        populate_rows_from_hits(idx, top, mut rows)
+        let seen: u64 = 0u64
+        let i: u64 = 0u64
+        while i < rows.len() {
+            if rows[i].target == "/Applications/Cursor.app" { seen += 1u64 }
+            i += 1u64
+        }
+        assert seen == 1u64
+
+        query_index(idx, "finder", 24u64, 4u8, mut m, mut scratch, mut top)
+        populate_rows_from_hits(idx, top, mut rows)
+        assert rows[0].target == "/System/Library/CoreServices/Finder.app"
+    }
+}
+
+test "the previous app leads the empty list and running apps are marked" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/Applications/Alpha.app")?
+        std.sys.Fs.make_dir_all("/Applications/Zulu.app")?
+        let boosts = make_boost_lookup(Map.new<str, FrecencyStat>(), 1798145000u64)
+        let idx = load_live_index("/home/u", default_config(), boosts, Map.new<str, Vec<str>>())
+        let top = Vec.with_capacity<Hit>(8u64)
+        let rows = Vec.with_capacity<UiRow>(8u64)
+        top_default_entries(idx, 8u64, mut top)
+        populate_rows_from_hits(idx, top, mut rows)
+        assert rows[0].name == "Alpha"
+
+        let recent = Vec.new<str>()
+        recent.push("/Applications/Alpha.app")
+        recent.push("/opt/Unknown.app")
+        recent.push("/Applications/Zulu.app")
+        put_previous_app_first(idx, recent, mut rows)
+        assert rows[0].name == "Zulu"
+        assert rows[1].name == "Alpha"
+        assert rows.len() <= max_result_rows()
+        assert row_is_running(rows[0], recent)
+        assert !row_is_running(rows[2], recent)
+    }
+}
+
+test "inline files keep only strong matches below apps within eight rows" {
+    let rows = Vec.new<UiRow>()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        rows.push(UiRow { kind: 0u8, name: "App ${i}", target: "/Applications/${i}.app", id: "app:${i}", score: 500, entry_idx: i })
+        i += 1u64
+    }
+    let files = Vec.new<UiRow>()
+    files.push(UiRow { kind: 2u8, name: "invoice.pdf", target: "/a/invoice.pdf", id: "file:/a/invoice.pdf", score: 460, entry_idx: 0u64 })
+    files.push(UiRow { kind: 2u8, name: "weak.md", target: "/a/weak.md", id: "file:/a/weak.md", score: 90, entry_idx: 0u64 })
+    append_inline_files(mut rows, files)
+    assert rows.len() == 8u64
+    assert rows[6].kind == 0u8
+    assert rows[7].name == "invoice.pdf"
+}
+
+test "finished file scans redraw every search that shows files" {
+    let empty_rows = Vec.new<UiRow>()
+    let st = make_launcher_state("/home/u", default_config(), 1u64, 100u64, 1000u64)
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, empty_rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "invoice" }, empty_rows)
+    let e_files = step_launcher(mut st, LauncherEvent.FilesReady, empty_rows)
+    assert e_files[0] is LauncherEffect.IngestFiles { rerender_query: .Some("invoice") }
+    let e_recent = step_launcher(mut st, LauncherEvent.RecentReady, empty_rows)
+    assert e_recent[0] is LauncherEffect.IngestRecent { rerender_query: .Some("invoice") }
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "in" }, empty_rows)
+    let e_short = step_launcher(mut st, LauncherEvent.RecentReady, empty_rows)
+    assert e_short[0] is LauncherEffect.IngestRecent { rerender_query: .None }
 }

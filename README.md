@@ -7,6 +7,9 @@ BloodCast is a fast macOS launcher and Spotlight-free file search written in [Bl
 - Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, diacritic and macOS NFD folding (while preserving raw NFD bytes), zero-cost Damerau-1 typo fallback, noise-file downranking, local frecency (`~/.local/state/bloodcast/frecency.tsv`), and query-conditioned selection memory (`~/.local/state/bloodcast/query_history.tsv`).
 - Opens and closes as a true nonactivating `NSPanel` (`canBecomeMainWindow = NO`, `animationBehavior = None`, outside-click global monitor, startup surface pre-warm, memoized row views) with zero macOS app activation switching, zero `[NSApp hide:nil]` handoff stalls, and a single atomic paint per open.
 - Dismisses immediately on `Return` with async app launching, window commands, and background frecency and query-history writes so activation never stalls the UI. Reopening within 10 seconds after blur or hotkey toggle resumes the last query selected for instant overwrite (`resume_secs` in config, `0` to disable).
+- Finds apps by the name macOS shows and by the names they also go by, so a renamed app still turns up under its old name (`cursor` and `grok build` both find Grok Build).
+- Switches between apps: running apps have a dot under their icon, and the app you used before the current one is first in the list, so opening BloodCast and pressing `Return` goes back to it.
+- Shows up to three matching files under the apps once you type three characters.
 - Searches user files when you type `>` (or choose `Search Files`) using a background walker that caches to `~/.local/state/bloodcast/files.bin` (`0600`) and refreshes `Desktop` and `Downloads` asynchronously on open. Supports diacritics, macOS NFD paths, Damerau-1 typo fallback, noise-file downranking, slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and acronyms (`> lphl`).
 - Browses any directory live when you type `~/` or `/`.
 - Includes built-in window tiling commands, `Cmd+Y` Quick Look previews, Finder reveal, and live-reloaded user config (`~/.config/bloodcast/config.tsv`) for themes, hotkeys, extra folders, and custom commands, with zero network requests.
@@ -98,7 +101,7 @@ cmd	Sleep Display	shell	pmset displaysleepnow
 |---|---|
 | `Cmd+Space` (fallback `Option+Space`) | Toggle BloodCast |
 | `Up` / `Down` or `Ctrl+P` / `Ctrl+N` | Move selection |
-| `Return` | Open app, file, folder, or command |
+| `Return` | Open or switch to app, or open file, folder, or command |
 | `>` | Search files |
 | `~/` or `/` | Browse folders live |
 | `Tab` | Drill into folder or enter `Search Files` |

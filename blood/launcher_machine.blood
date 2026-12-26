@@ -83,6 +83,74 @@ pub fn cap_copyable() -> u32 { 4u32 }
 pub fn cap_quicklookable() -> u32 { 8u32 }
 pub fn cap_tabbable() -> u32 { 16u32 }
 
+pub fn cap_running() -> u32 { 32u32 }
+
+pub fn max_result_rows() -> u64 { 8u64 }
+pub fn max_inline_files() -> u64 { 3u64 }
+pub fn min_inline_file_query() -> u64 { 3u64 }
+pub fn mode_flag_inline_files() -> u32 { 2u32 }
+
+pub fn shows_inline_files(q: str) -> bool {
+    q.len() >= min_inline_file_query() && !q.starts_with(">") && !is_path_query(q)
+}
+pub fn min_inline_file_score() -> i64 { 300 }
+
+pub fn append_inline_files(mut rows: Vec<UiRow>, files: Vec<UiRow>) {
+    let strong = Vec.with_capacity<UiRow>(max_inline_files())
+    let i: u64 = 0u64
+    while i < files.len() && strong.len() < max_inline_files() {
+        if files[i].score >= min_inline_file_score() {
+            strong.push(clone_ui_row(files[i]))
+        }
+        i += 1u64
+    }
+    let keep = max_result_rows() - strong.len()
+    if rows.len() > keep {
+        rows.truncate(keep)
+    }
+    let j: u64 = 0u64
+    while j < strong.len() {
+        rows.push(clone_ui_row(strong[j]))
+        j += 1u64
+    }
+}
+
+pub fn put_row_first(mut rows: Vec<UiRow>, move row: UiRow) {
+    let at = rows.len()
+    let i: u64 = 0u64
+    while i < rows.len() {
+        if rows[i].id == row.id {
+            at = i
+            break
+        }
+        i += 1u64
+    }
+    if at == rows.len() {
+        rows.push(move row)
+    }
+    while at > 0u64 {
+        rows.swap(at, at - 1u64)
+        at -= 1u64
+    }
+    if rows.len() > max_result_rows() {
+        rows.truncate(max_result_rows())
+    }
+}
+
+pub fn row_is_running(row: UiRow, recent_apps: Vec<str>) -> bool {
+    if row.kind != 0u8 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < recent_apps.len() {
+        if recent_apps[i] == row.target {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 pub fn mode_flag_file_search() -> u32 { 1u32 }
 
 pub fn row_action_of(kind: u8, target: str) -> Option<ItemAction> {
@@ -268,7 +336,7 @@ priv fn active_query_of(mode: PanelMode) -> str {
 priv fn file_rerender_query(mode: PanelMode) -> Option<str> {
     match mode {
         PanelMode.Visible { query } => {
-            if query.starts_with(">") { .Some(query.clone()) } else { .None }
+            if query.starts_with(">") || shows_inline_files(query) { .Some(query.clone()) } else { .None }
         }
         PanelMode.Hidden { .. } => .None,
     }

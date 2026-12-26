@@ -594,7 +594,7 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
 
     let index = if live_mode {
         let live_cfg = load_config(default_config_path(home))
-        load_live_index(home, live_cfg, boosts)
+        load_live_index(home, live_cfg, boosts, Map.new<str, Vec<str>>())
     } else {
         try {
             load_corpus(corpus_path, boosts)?

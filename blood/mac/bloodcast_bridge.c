@@ -220,6 +220,14 @@ void bc_ui_apps_check_start(
     if (g_api != NULL) g_api->apps_check_start(home_ptr, home_len, frec_ptr, frec_len);
 }
 
+uint64_t bc_ui_app_names_copy(uint8_t *buf_ptr, size_t buf_cap) {
+    return g_api != NULL ? g_api->app_names_copy(buf_ptr, buf_cap) : 0;
+}
+
+uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
+    return g_api != NULL ? g_api->running_apps_copy(buf_ptr, buf_cap) : 0;
+}
+
 void bc_ui_shutdown(void) {
     if (g_api != NULL) g_api->shutdown();
 }
