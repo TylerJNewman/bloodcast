@@ -1,0 +1,57 @@
+# Goals
+
+Claret should be the quickest way to find a file or switch apps, for a first-time user and a power user alike, while staying small and minimal.
+
+Three goals are climbed. The limits must hold in every round.
+
+| Goal | How it is scored | v0.8.2 | Target |
+|---|---|---:|---:|
+| 1. Everyday tasks just work | 16 tasks, driven through a hidden copy of the real app | 6 of 16 | 16 of 16 |
+| 2. The right file comes first | 45 hidden searches, written by Astra, typed with no special symbols | 34 of 45 | 42 of 45 |
+| 3. It makes sense and looks good | Lowest overall score from fresh, blind Astra and Opus reviews of 9 screens | 5.5 of 10 | 9 of 10 |
+
+| Limit | v0.8.2 | Must stay at or under |
+|---|---:|---:|
+| Opening the window, slowest 5% | 1.4 ms | 16 ms |
+| Showing results after typing, slowest 5% | 13.6 ms | 16 ms |
+| Program files | 0.73 MB | 1.0 MB |
+| Memory, with a small test home folder | 18.7 MB | 25 MB |
+| Processor use when idle | 0.1% | 0.5% |
+
+`build.sh`, the 60-case search suite and the rest of CI must also stay green. The five `nothing_there` searches must stay at 5 of 5, so that Claret never pads results to score better.
+
+The times start when the request reaches Claret, so they leave out the key press itself. They are one Mac's numbers, not a comparison with other launchers.
+
+## One round
+
+1. Pick one change from the failed tasks, the missed searches in `find_dev.json`, or the reviewers' problems. Goal 1 comes first, then 2, then 3.
+2. Build it and run `score.py`. Undo the change if its goal does not improve or a limit breaks.
+3. If it improved, run `score.py --holdout --shots DIR`. Goals 1 and 2 may not fall. For goal 2, the hidden searches must improve by at least 2, because one of the repeated baseline runs came out one search higher.
+4. After a batch of kept changes that people can see, get new reviews: two from Astra and two from Opus, each in a new session that has seen no earlier score, target or change list. Whoever built the change never reviews it. The lowest score counts.
+5. Turn the problems both reviewers name into the next round's changes.
+
+Stop when all three targets are met on the same commit, or after two rounds in a row with no kept gain. Do not change a task, search, prompt or limit in the same round as the app. If a check is wrong, fix it alone and score the old build again.
+
+## Keep the test honest
+
+- Do not open `~/.local/share/claret-evals/holdout.json` or its log. Astra wrote it from `eval/goals/holdout_prompt.md`, and the scorer prints only totals for it.
+- If someone reads it, move it into the practice set and ask Astra for a new one.
+
+## Run it
+
+```bash
+./build.sh
+cd eval/goals
+python3 score.py --holdout --shots /tmp/claret-shots --out /tmp/claret-score.json
+python3 review.py /tmp/claret-shots --opus opus1.json opus2.json --out /tmp/claret-reviews.json
+```
+
+The scorer opens a transparent copy of Claret with invented files in a temporary home folder. It takes no shortcut or keyboard focus, and it records actions such as opening an app instead of doing them. It takes about 90 seconds.
+
+For the Opus reviews, start two fresh Opus sessions that see only `review_prompt.md` and the images, and save each JSON reply.
+
+## v0.8.2, by part
+
+Hidden searches: any order 5/5, joined names 5/5, accents 5/5, nothing there 5/5, partial words 4/5, typos 3/5, folder and name 3/5, newest version 3/5, kind of file 1/5.
+
+Reviews: Astra 6, 6.5, 5.5 and 6, Opus 5.5 and 5.5. The first four read in full named the same top gaps: "help" finds nothing, "shortcut" leads to Apple's Shortcuts app, Cmd+K does nothing, and the search box does not say what to type.
