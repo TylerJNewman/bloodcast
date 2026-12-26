@@ -1,0 +1,182 @@
+{
+ "commit": "b8310e1",
+ "load": 56.71337890625,
+ "find": {
+  "right_first": 28,
+  "of": 45,
+  "shown_at_all": 32,
+  "pct": 62.2,
+  "by_family": {
+   "any_order": "5/5",
+   "partial_words": "1/5",
+   "typo": "3/5",
+   "joined_names": "4/5",
+   "folder_and_name": "5/5",
+   "kind_word": "0/5",
+   "newest_version": "1/5",
+   "accents_and_marks": "4/5",
+   "nothing_there": "5/5"
+  },
+  "misses": [
+   [
+    "d_partial_words_1",
+    "mort nov",
+    []
+   ],
+   [
+    "d_partial_words_2",
+    "mark plan",
+    []
+   ],
+   [
+    "d_partial_words_3",
+    "emp hand",
+    []
+   ],
+   [
+    "d_partial_words_4",
+    "lis itin",
+    []
+   ],
+   [
+    "d_typo_3",
+    "handbok",
+    []
+   ],
+   [
+    "d_typo_4",
+    "bananna bread",
+    []
+   ],
+   [
+    "d_joined_names_5",
+    "bank statement october",
+    []
+   ],
+   [
+    "d_kind_word_1",
+    "passport photo",
+    []
+   ],
+   [
+    "d_kind_word_2",
+    "birthday cake video",
+    []
+   ],
+   [
+    "d_kind_word_3",
+    "beach sunset photo",
+    []
+   ],
+   [
+    "d_kind_word_4",
+    "rainy day song",
+    []
+   ],
+   [
+    "d_kind_word_5",
+    "kitchen remodel spreadsheet",
+    []
+   ],
+   [
+    "d_newest_version_1",
+    "mortgage statement",
+    [
+     "Documents/House/Mortgage Statement October.pdf"
+    ]
+   ],
+   [
+    "d_newest_version_2",
+    "budget",
+    [
+     "Documents/Budget 2024.xlsx"
+    ]
+   ],
+   [
+    "d_newest_version_3",
+    "bank statement",
+    [
+     "Documents/bank-statement-2026-09.pdf"
+    ]
+   ],
+   [
+    "d_newest_version_4",
+    "screenshot",
+    [
+     "Desktop/Screenshot 2026-12-01 at 9.14.22 AM.png"
+    ]
+   ],
+   [
+    "d_accents_and_marks_3",
+    "mac and cheese",
+    []
+   ]
+  ]
+ },
+ "find_unseen": {
+  "right_first": 34,
+  "of": 45,
+  "shown_at_all": 35,
+  "pct": 75.6,
+  "by_family": {
+   "any_order": "5/5",
+   "partial_words": "4/5",
+   "typo": "3/5",
+   "joined_names": "5/5",
+   "folder_and_name": "3/5",
+   "kind_word": "1/5",
+   "newest_version": "3/5",
+   "accents_and_marks": "5/5",
+   "nothing_there": "5/5"
+  }
+ },
+ "jobs": {
+  "done": 6,
+  "of": 16,
+  "each": {
+   "new: the first window says which keys open Claret": false,
+   "new: the shortcut can be changed without a text file": false,
+   "new: typing help shows how to use Claret": false,
+   "new: a search with no match suggests what to do next": false,
+   "new: a file can be found by name and opened with the mouse": true,
+   "new: file search opens without knowing the > sign": true,
+   "new: VoiceOver can read each row and press it": false,
+   "new: Cmd+Q closes the window but Claret keeps running": false,
+   "power: Down then Return opens the second row": true,
+   "power: Cmd+2 opens the second row": true,
+   "power: Tab goes into a folder and Shift+Tab goes back up": false,
+   "power: Cmd+K lists everything you can do with a file": false,
+   "power: Cmd+Return shows the file in Finder": true,
+   "power: Cmd+W closes the window": false,
+   "power: reopening right away brings back the last search": true,
+   "power: a file is still found on a Mac with 120,000 files": false
+  }
+ },
+ "limits": {
+  "open_p95_ms": {
+   "value": 2.2,
+   "limit": 16.0,
+   "ok": true
+  },
+  "type_p95_ms": {
+   "value": 14.2,
+   "limit": 25.0,
+   "ok": true
+  },
+  "app_mb": {
+   "value": 0.73,
+   "limit": 1.0,
+   "ok": true
+  },
+  "memory_mb": {
+   "value": 18.3,
+   "limit": 25.0,
+   "ok": true
+  },
+  "idle_cpu_pct": {
+   "value": 0.0,
+   "limit": 0.5,
+   "ok": true
+  }
+ }
+}

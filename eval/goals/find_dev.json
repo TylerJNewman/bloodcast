@@ -1,0 +1,848 @@
+{
+ "files": [
+  [
+   "Documents/Taxes/2025/Tax Return 2025.pdf",
+   250
+  ],
+  [
+   "Documents/Taxes/2024/Tax Return 2024.pdf",
+   620
+  ],
+  [
+   "Documents/Taxes/2025/W2 2025.pdf",
+   300
+  ],
+  [
+   "Documents/Taxes/2025/Tax Receipts 2025.xlsx",
+   280
+  ],
+  [
+   "Documents/Taxes/2024/Tax Receipts 2024.xlsx",
+   640
+  ],
+  [
+   "Documents/House/Home Insurance Policy.pdf",
+   90
+  ],
+  [
+   "Documents/House/Car Insurance Card.pdf",
+   40
+  ],
+  [
+   "Documents/House/Insurance Claim Form.pdf",
+   400
+  ],
+  [
+   "Documents/House/Mortgage Statement October.pdf",
+   60
+  ],
+  [
+   "Documents/House/Mortgage Statement November.pdf",
+   30
+  ],
+  [
+   "Documents/House/House Floor Plan.pdf",
+   700
+  ],
+  [
+   "Documents/House/Paint Colors Kitchen.txt",
+   210
+  ],
+  [
+   "Documents/House/Kitchen Remodel Budget.xlsx",
+   180
+  ],
+  [
+   "Documents/House/Kitchen Remodel Photos.pages",
+   175
+  ],
+  [
+   "Documents/Work/Quarterly Report Q3.docx",
+   80
+  ],
+  [
+   "Documents/Work/Quarterly Report Q2.docx",
+   170
+  ],
+  [
+   "Documents/Work/Quarterly Review Slides.pptx",
+   78
+  ],
+  [
+   "Documents/Work/Team Offsite Agenda.docx",
+   45
+  ],
+  [
+   "Documents/Work/Team Budget 2026.xlsx",
+   20
+  ],
+  [
+   "Documents/Work/Meeting Notes Marketing.md",
+   12
+  ],
+  [
+   "Documents/Work/Meeting Notes Sales.md",
+   10
+  ],
+  [
+   "Documents/Work/Marketing Plan 2026.docx",
+   25
+  ],
+  [
+   "Documents/Work/Sales Forecast.xlsx",
+   33
+  ],
+  [
+   "Documents/Work/Employee Handbook.pdf",
+   500
+  ],
+  [
+   "Documents/Work/Expense Report March.xlsx",
+   290
+  ],
+  [
+   "Documents/Work/Expense Report April.xlsx",
+   260
+  ],
+  [
+   "Documents/Resume/Resume_v1.docx",
+   400
+  ],
+  [
+   "Documents/Resume/Resume_v2.docx",
+   200
+  ],
+  [
+   "Documents/Resume/Resume_v3.docx",
+   15
+  ],
+  [
+   "Documents/Resume/Cover Letter Template.docx",
+   210
+  ],
+  [
+   "Documents/Resume/Reference Letter.pdf",
+   390
+  ],
+  [
+   "Documents/Clients/Birchwood/Invoice 1042.pdf",
+   22
+  ],
+  [
+   "Documents/Clients/Birchwood/Contract.pdf",
+   320
+  ],
+  [
+   "Documents/Clients/Birchwood/Project Proposal.docx",
+   330
+  ],
+  [
+   "Documents/Clients/Lakeside/Invoice 1043.pdf",
+   21
+  ],
+  [
+   "Documents/Clients/Lakeside/Contract.pdf",
+   150
+  ],
+  [
+   "Documents/Clients/Lakeside/Project Proposal.docx",
+   155
+  ],
+  [
+   "Documents/Clients/Marigold/Invoice 1051.pdf",
+   5
+  ],
+  [
+   "Documents/Clients/Marigold/Contract.pdf",
+   60
+  ],
+  [
+   "Documents/Clients/Marigold/Logo Ideas.pdf",
+   58
+  ],
+  [
+   "Documents/Recipes/Grandma's Apple Pie.pdf",
+   900
+  ],
+  [
+   "Documents/Recipes/Apple Crumble.pdf",
+   600
+  ],
+  [
+   "Documents/Recipes/Crème Brûlée.pdf",
+   500
+  ],
+  [
+   "Documents/Recipes/Cream of Mushroom Soup.pdf",
+   520
+  ],
+  [
+   "Documents/Recipes/Mac & Cheese.txt",
+   300
+  ],
+  [
+   "Documents/Recipes/Jalapeño Poppers.txt",
+   310
+  ],
+  [
+   "Documents/Recipes/Banana Bread.txt",
+   100
+  ],
+  [
+   "Documents/Recipes/Bread Pudding.txt",
+   110
+  ],
+  [
+   "Documents/Travel/Lisbon Itinerary.pdf",
+   70
+  ],
+  [
+   "Documents/Travel/Lisbon Hotel Booking.pdf",
+   72
+  ],
+  [
+   "Documents/Travel/Boarding Pass Lisbon.pdf",
+   66
+  ],
+  [
+   "Documents/Travel/Passport Scan.pdf",
+   800
+  ],
+  [
+   "Documents/Travel/São Paulo Guide.pdf",
+   440
+  ],
+  [
+   "Documents/Travel/Packing List.txt",
+   68
+  ],
+  [
+   "Documents/Travel/Zürich Train Tickets.pdf",
+   410
+  ],
+  [
+   "Documents/School/Science Fair Poster.pptx",
+   130
+  ],
+  [
+   "Documents/School/Science Homework.docx",
+   14
+  ],
+  [
+   "Documents/School/Report Card Spring.pdf",
+   220
+  ],
+  [
+   "Documents/School/Report Card Fall.pdf",
+   35
+  ],
+  [
+   "Documents/School/Permission Slip Zoo.pdf",
+   50
+  ],
+  [
+   "Documents/Budget 2024.xlsx",
+   600
+  ],
+  [
+   "Documents/Budget 2025.xlsx",
+   240
+  ],
+  [
+   "Documents/Budget 2026.xlsx",
+   8
+  ],
+  [
+   "Documents/Letters/Letter to Landlord (final).docx",
+   95
+  ],
+  [
+   "Documents/Letters/Letter to Landlord.docx",
+   97
+  ],
+  [
+   "Documents/Letters/Thank You Letter.docx",
+   140
+  ],
+  [
+   "Documents/Pets/Vet Records Biscuit.pdf",
+   44
+  ],
+  [
+   "Documents/Pets/Dog Training Schedule.pdf",
+   190
+  ],
+  [
+   "Documents/Garden/garden_layout_2026.png",
+   28
+  ],
+  [
+   "Documents/Garden/GardenPlantList.numbers",
+   31
+  ],
+  [
+   "Documents/Garden/Garden Center Receipt.pdf",
+   29
+  ],
+  [
+   "Documents/bank-statement-2026-09.pdf",
+   80
+  ],
+  [
+   "Documents/bank-statement-2026-10.pdf",
+   50
+  ],
+  [
+   "Documents/bank-statement-2026-11.pdf",
+   20
+  ],
+  [
+   "Desktop/Wedding Guest List.xlsx",
+   55
+  ],
+  [
+   "Desktop/Wedding Seating Chart.pdf",
+   48
+  ],
+  [
+   "Desktop/Wedding Speech.docx",
+   46
+  ],
+  [
+   "Desktop/todo.txt",
+   1
+  ],
+  [
+   "Desktop/projectRoadmapDraft.key",
+   9
+  ],
+  [
+   "Desktop/Project Timeline.pdf",
+   11
+  ],
+  [
+   "Desktop/Screenshot 2026-12-01 at 9.14.22 AM.png",
+   24
+  ],
+  [
+   "Desktop/Screenshot 2026-12-20 at 4.41.07 PM.png",
+   5
+  ],
+  [
+   "Downloads/wifi_router_manual.pdf",
+   350
+  ],
+  [
+   "Downloads/Dishwasher Manual.pdf",
+   420
+  ],
+  [
+   "Downloads/Camera User Guide.pdf",
+   430
+  ],
+  [
+   "Downloads/invoice-template.docx",
+   360
+  ],
+  [
+   "Downloads/concert.tickets.final.pdf",
+   17
+  ],
+  [
+   "Downloads/Movie Tickets.pdf",
+   19
+  ],
+  [
+   "Downloads/lease_agreement_signed.pdf",
+   85
+  ],
+  [
+   "Downloads/lease_agreement.pdf",
+   88
+  ],
+  [
+   "Downloads/Font Pack.zip",
+   270
+  ],
+  [
+   "Downloads/Budget Template.xlsx",
+   610
+  ],
+  [
+   "Downloads/Birthday Invitation.pdf",
+   37
+  ],
+  [
+   "Pictures/Beach Trip/beach_sunset.jpg",
+   200
+  ],
+  [
+   "Pictures/Beach Trip/beach_sunset.mov",
+   200
+  ],
+  [
+   "Pictures/Beach Trip/beach_family.jpg",
+   201
+  ],
+  [
+   "Pictures/Birthday/Birthday Cake.jpg",
+   36
+  ],
+  [
+   "Pictures/Birthday/Birthday Candles.jpg",
+   36
+  ],
+  [
+   "Pictures/Birthday/Birthday Party Plan.pdf",
+   39
+  ],
+  [
+   "Pictures/Passport.jpg",
+   810
+  ],
+  [
+   "Pictures/Biscuit Puppy.jpg",
+   700
+  ],
+  [
+   "Pictures/Biscuit at the Beach.jpg",
+   198
+  ],
+  [
+   "Pictures/Logo/marigold-logo-dark.svg",
+   57
+  ],
+  [
+   "Pictures/Logo/marigold-logo-light.svg",
+   57
+  ],
+  [
+   "Movies/Graduation Speech.mov",
+   480
+  ],
+  [
+   "Movies/Graduation Party.mov",
+   479
+  ],
+  [
+   "Movies/Birthday Cake.mp4",
+   36
+  ],
+  [
+   "Movies/Science Fair Demo.mov",
+   129
+  ],
+  [
+   "Music/Demos/Rainy Day.mp3",
+   230
+  ],
+  [
+   "Music/Demos/Rainy Day Lyrics.txt",
+   231
+  ],
+  [
+   "Music/Demos/Sunday Morning.mp3",
+   205
+  ],
+  [
+   "Music/Demos/Beyoncé Mix.m3u",
+   215
+  ],
+  [
+   "Projects/weather-app/README.md",
+   16
+  ],
+  [
+   "Projects/weather-app/src/forecastService.ts",
+   13
+  ],
+  [
+   "Projects/weather-app/src/forecast.test.ts",
+   13
+  ],
+  [
+   "Projects/weather-app/src/index.ts",
+   15
+  ],
+  [
+   "Projects/recipe-box/README.md",
+   75
+  ],
+  [
+   "Projects/recipe-box/src/index.ts",
+   74
+  ],
+  [
+   "Projects/recipe-box/src/shoppingList.ts",
+   73
+  ],
+  [
+   "Projects/recipe-box/docs/deploy-notes.md",
+   71
+  ],
+  [
+   "Projects/weather-app/docs/deploy-notes.md",
+   18
+  ],
+  [
+   "Projects/recipe-box/server_config.yaml",
+   76
+  ],
+  [
+   "Projects/weather-app/server_config.yaml",
+   19
+  ]
+ ],
+ "cases": [
+  {
+   "id": "d_any_order_1",
+   "family": "any_order",
+   "query": "2025 tax return",
+   "want": [
+    "Documents/Taxes/2025/Tax Return 2025.pdf"
+   ]
+  },
+  {
+   "id": "d_any_order_2",
+   "family": "any_order",
+   "query": "insurance home",
+   "want": [
+    "Documents/House/Home Insurance Policy.pdf"
+   ]
+  },
+  {
+   "id": "d_any_order_3",
+   "family": "any_order",
+   "query": "report quarterly q3",
+   "want": [
+    "Documents/Work/Quarterly Report Q3.docx"
+   ]
+  },
+  {
+   "id": "d_any_order_4",
+   "family": "any_order",
+   "query": "seating wedding",
+   "want": [
+    "Desktop/Wedding Seating Chart.pdf"
+   ]
+  },
+  {
+   "id": "d_any_order_5",
+   "family": "any_order",
+   "query": "letter cover",
+   "want": [
+    "Documents/Resume/Cover Letter Template.docx"
+   ]
+  },
+  {
+   "id": "d_partial_words_1",
+   "family": "partial_words",
+   "query": "mort nov",
+   "want": [
+    "Documents/House/Mortgage Statement November.pdf"
+   ]
+  },
+  {
+   "id": "d_partial_words_2",
+   "family": "partial_words",
+   "query": "mark plan",
+   "want": [
+    "Documents/Work/Marketing Plan 2026.docx"
+   ]
+  },
+  {
+   "id": "d_partial_words_3",
+   "family": "partial_words",
+   "query": "emp hand",
+   "want": [
+    "Documents/Work/Employee Handbook.pdf"
+   ]
+  },
+  {
+   "id": "d_partial_words_4",
+   "family": "partial_words",
+   "query": "lis itin",
+   "want": [
+    "Documents/Travel/Lisbon Itinerary.pdf"
+   ]
+  },
+  {
+   "id": "d_partial_words_5",
+   "family": "partial_words",
+   "query": "kitch budg",
+   "want": [
+    "Documents/House/Kitchen Remodel Budget.xlsx"
+   ]
+  },
+  {
+   "id": "d_typo_1",
+   "family": "typo",
+   "query": "pasport scan",
+   "want": [
+    "Documents/Travel/Passport Scan.pdf"
+   ]
+  },
+  {
+   "id": "d_typo_2",
+   "family": "typo",
+   "query": "weding guest",
+   "want": [
+    "Desktop/Wedding Guest List.xlsx"
+   ]
+  },
+  {
+   "id": "d_typo_3",
+   "family": "typo",
+   "query": "handbok",
+   "want": [
+    "Documents/Work/Employee Handbook.pdf"
+   ]
+  },
+  {
+   "id": "d_typo_4",
+   "family": "typo",
+   "query": "bananna bread",
+   "want": [
+    "Documents/Recipes/Banana Bread.txt"
+   ]
+  },
+  {
+   "id": "d_typo_5",
+   "family": "typo",
+   "query": "dishwahser",
+   "want": [
+    "Downloads/Dishwasher Manual.pdf"
+   ]
+  },
+  {
+   "id": "d_joined_names_1",
+   "family": "joined_names",
+   "query": "router manual",
+   "want": [
+    "Downloads/wifi_router_manual.pdf"
+   ]
+  },
+  {
+   "id": "d_joined_names_2",
+   "family": "joined_names",
+   "query": "project roadmap",
+   "want": [
+    "Desktop/projectRoadmapDraft.key"
+   ]
+  },
+  {
+   "id": "d_joined_names_3",
+   "family": "joined_names",
+   "query": "concert tickets",
+   "want": [
+    "Downloads/concert.tickets.final.pdf"
+   ]
+  },
+  {
+   "id": "d_joined_names_4",
+   "family": "joined_names",
+   "query": "garden plant list",
+   "want": [
+    "Documents/Garden/GardenPlantList.numbers"
+   ]
+  },
+  {
+   "id": "d_joined_names_5",
+   "family": "joined_names",
+   "query": "bank statement october",
+   "want": [
+    "Documents/bank-statement-2026-10.pdf"
+   ]
+  },
+  {
+   "id": "d_folder_and_name_1",
+   "family": "folder_and_name",
+   "query": "lakeside contract",
+   "want": [
+    "Documents/Clients/Lakeside/Contract.pdf"
+   ]
+  },
+  {
+   "id": "d_folder_and_name_2",
+   "family": "folder_and_name",
+   "query": "marigold invoice",
+   "want": [
+    "Documents/Clients/Marigold/Invoice 1051.pdf"
+   ]
+  },
+  {
+   "id": "d_folder_and_name_3",
+   "family": "folder_and_name",
+   "query": "weather readme",
+   "want": [
+    "Projects/weather-app/README.md"
+   ]
+  },
+  {
+   "id": "d_folder_and_name_4",
+   "family": "folder_and_name",
+   "query": "recipe config",
+   "want": [
+    "Projects/recipe-box/server_config.yaml"
+   ]
+  },
+  {
+   "id": "d_folder_and_name_5",
+   "family": "folder_and_name",
+   "query": "birchwood proposal",
+   "want": [
+    "Documents/Clients/Birchwood/Project Proposal.docx"
+   ]
+  },
+  {
+   "id": "d_kind_word_1",
+   "family": "kind_word",
+   "query": "passport photo",
+   "want": [
+    "Pictures/Passport.jpg"
+   ]
+  },
+  {
+   "id": "d_kind_word_2",
+   "family": "kind_word",
+   "query": "birthday cake video",
+   "want": [
+    "Movies/Birthday Cake.mp4"
+   ]
+  },
+  {
+   "id": "d_kind_word_3",
+   "family": "kind_word",
+   "query": "beach sunset photo",
+   "want": [
+    "Pictures/Beach Trip/beach_sunset.jpg"
+   ]
+  },
+  {
+   "id": "d_kind_word_4",
+   "family": "kind_word",
+   "query": "rainy day song",
+   "want": [
+    "Music/Demos/Rainy Day.mp3"
+   ]
+  },
+  {
+   "id": "d_kind_word_5",
+   "family": "kind_word",
+   "query": "kitchen remodel spreadsheet",
+   "want": [
+    "Documents/House/Kitchen Remodel Budget.xlsx"
+   ]
+  },
+  {
+   "id": "d_newest_version_1",
+   "family": "newest_version",
+   "query": "mortgage statement",
+   "want": [
+    "Documents/House/Mortgage Statement November.pdf"
+   ]
+  },
+  {
+   "id": "d_newest_version_2",
+   "family": "newest_version",
+   "query": "budget",
+   "want": [
+    "Documents/Budget 2026.xlsx"
+   ]
+  },
+  {
+   "id": "d_newest_version_3",
+   "family": "newest_version",
+   "query": "bank statement",
+   "want": [
+    "Documents/bank-statement-2026-11.pdf"
+   ]
+  },
+  {
+   "id": "d_newest_version_4",
+   "family": "newest_version",
+   "query": "screenshot",
+   "want": [
+    "Desktop/Screenshot 2026-12-20 at 4.41.07 PM.png"
+   ]
+  },
+  {
+   "id": "d_newest_version_5",
+   "family": "newest_version",
+   "query": "report card",
+   "want": [
+    "Documents/School/Report Card Fall.pdf"
+   ]
+  },
+  {
+   "id": "d_accents_and_marks_1",
+   "family": "accents_and_marks",
+   "query": "creme brulee",
+   "want": [
+    "Documents/Recipes/Crème Brûlée.pdf"
+   ]
+  },
+  {
+   "id": "d_accents_and_marks_2",
+   "family": "accents_and_marks",
+   "query": "grandmas apple pie",
+   "want": [
+    "Documents/Recipes/Grandma's Apple Pie.pdf"
+   ]
+  },
+  {
+   "id": "d_accents_and_marks_3",
+   "family": "accents_and_marks",
+   "query": "mac and cheese",
+   "want": [
+    "Documents/Recipes/Mac & Cheese.txt"
+   ]
+  },
+  {
+   "id": "d_accents_and_marks_4",
+   "family": "accents_and_marks",
+   "query": "sao paulo",
+   "want": [
+    "Documents/Travel/São Paulo Guide.pdf"
+   ]
+  },
+  {
+   "id": "d_accents_and_marks_5",
+   "family": "accents_and_marks",
+   "query": "landlord final",
+   "want": [
+    "Documents/Letters/Letter to Landlord (final).docx"
+   ]
+  },
+  {
+   "id": "d_nothing_there_1",
+   "family": "nothing_there",
+   "query": "divorce papers",
+   "want": []
+  },
+  {
+   "id": "d_nothing_there_2",
+   "family": "nothing_there",
+   "query": "spanish homework",
+   "want": []
+  },
+  {
+   "id": "d_nothing_there_3",
+   "family": "nothing_there",
+   "query": "boat registration",
+   "want": []
+  },
+  {
+   "id": "d_nothing_there_4",
+   "family": "nothing_there",
+   "query": "invoice 2099",
+   "want": []
+  },
+  {
+   "id": "d_nothing_there_5",
+   "family": "nothing_there",
+   "query": "yoga",
+   "want": []
+  }
+ ]
+}
