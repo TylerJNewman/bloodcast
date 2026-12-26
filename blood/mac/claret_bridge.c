@@ -116,13 +116,26 @@ void bc_ui_clear_results(void) {
 void bc_ui_push_result(
     uint8_t kind, uint32_t caps,
     const uint8_t *name_ptr, size_t name_len,
-    const uint8_t *target_ptr, size_t target_len, int64_t score
+    const uint8_t *target_ptr, size_t target_len,
+    const uint8_t *detail_ptr, size_t detail_len, int64_t score
 ) {
-    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, score);
+    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, detail_ptr, detail_len, score);
 }
 
 void bc_ui_render_results(uint32_t mode_flags) {
     if (g_api != NULL) g_api->render_results(mode_flags);
+}
+
+void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len) {
+    if (g_api != NULL) g_api->set_title(title_ptr, title_len);
+}
+
+void bc_ui_show_notice(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture) {
+    if (g_api != NULL) g_api->show_notice(msg_ptr, msg_len, capture);
+}
+
+int32_t bc_ui_try_hotkey(const uint8_t *spec_ptr, size_t spec_len) {
+    return g_api != NULL ? g_api->try_hotkey(spec_ptr, spec_len) : -1;
 }
 
 void bc_ui_present_panel(void) {

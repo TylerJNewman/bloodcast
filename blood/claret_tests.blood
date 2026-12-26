@@ -915,3 +915,82 @@ test "settings and history from BloodCast move once and never replace Claret fil
         assert !old_left
     }
 }
+
+test "a new shortcut must be safe, reads well, and replaces only its own config line" {
+    assert hotkey_problem("cmd+space").is_empty()
+    assert hotkey_problem("ctrl+f5").is_empty()
+    assert hotkey_problem("opt+cmd+k").is_empty()
+    assert !hotkey_problem("k").is_empty()
+    assert !hotkey_problem("shift+k").is_empty()
+    assert !hotkey_problem("cmd+").is_empty()
+    assert !hotkey_problem("cmd+f").is_empty()
+    assert !hotkey_problem("shift+cmd+z").is_empty()
+    assert hotkey_label("ctrl+opt+shift+cmd+space") == "⌃⌥⇧⌘Space"
+    assert hotkey_label("opt+cmd+k") == "⌥⌘K"
+    assert with_hotkey_line("# hotkey\tcmd+space\ntheme\tslate\n", "opt+cmd+k") == "# hotkey\tcmd+space\ntheme\tslate\nhotkey\topt+cmd+k\n"
+    assert with_hotkey_line("hotkey\tcmd+space\r\ntheme\tslate\nhotkey opt+k", "ctrl+space") == "hotkey\tctrl+space\ntheme\tslate\n"
+    provide { std.sys.MemFs } {
+        let p = default_config_path("/home/u")
+        assert save_hotkey(p, "opt+cmd+k")
+        assert load_config(p).hotkey == "opt+cmd+k"
+        assert save_hotkey(p, "ctrl+space")
+        assert load_config(p).hotkey == "ctrl+space"
+    }
+}
+
+test "Shift+Tab goes up one folder and stops at the top" {
+    assert path_query_parent("~/Documents/Trips/") == "~/Documents/"
+    assert path_query_parent("~/Documents/Tr") == "~/Documents/"
+    assert path_query_parent("~/Documents/") == "~/"
+    assert path_query_parent("~/") == "~/"
+    assert path_query_parent("/Users/") == "/"
+    assert path_query_parent("/") == "/"
+}
+
+test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to the search" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 2u8, name: "a.txt", target: "/home/u/a.txt", id: "file:/home/u/a.txt", score: 1, entry_idx: 0u64 })
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "a.txt" }, rows)
+    let shown = step_launcher(mut st, LauncherEvent.ShowActions { row_index: 0u64 }, rows)
+    assert shown[1] is LauncherEffect.RenderActions { .. }
+    let acts = Vec.new<UiRow>()
+    action_rows(rows[0], mut acts)
+    assert acts.len() == 4u64
+    assert (row_caps_of(1u8, acts[0].target) & cap_dismiss_on_activate()) != 0u32
+    let sticky = Vec.new<UiRow>()
+    action_rows(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 1, entry_idx: 0u64 }, mut sticky)
+    assert (row_caps_of(1u8, sticky[0].target) & cap_dismiss_on_activate()) == 0u32
+    let back = step_launcher(mut st, LauncherEvent.Back, acts)
+    assert back[0] is LauncherEffect.SyncQuery { query: "a.txt", select_all: false }
+
+    let _ = step_launcher(mut st, LauncherEvent.ShowActions { row_index: 0u64 }, rows)
+    let ran = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 1u64, now_ts: 1002u64 }, acts)
+    assert ran[0] is LauncherEffect.HidePanel
+    match ran[1] {
+        LauncherEffect.ExecuteSecondary { op, row, query, .. } => {
+            assert op is SecondaryOp.Reveal
+            assert row.target == "/home/u/a.txt"
+            assert query == "a.txt"
+        }
+        _ => {
+            assert false
+        }
+    }
+}
+
+test "Change Shortcut asks again for unsafe keys and saves safe ones only while asking" {
+    let st = make_launcher_state("/home/u", default_config(), 0u64, 100u64, 1000u64)
+    let rows = Vec.new<UiRow>()
+    rows.push(UiRow { kind: 1u8, name: "Change Shortcut", target: "change shortcut", id: "cmd:Change Shortcut", score: 1, entry_idx: 0u64 })
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, rows)
+    let early = step_launcher(mut st, LauncherEvent.HotkeyPicked { spec: "opt+cmd+k" }, rows)
+    assert early.is_empty()
+    let ask = step_launcher(mut st, LauncherEvent.ActivateRow { row_index: 0u64, now_ts: 1002u64 }, rows)
+    assert ask[1] is LauncherEffect.AskHotkey { .. }
+    let again = step_launcher(mut st, LauncherEvent.HotkeyPicked { spec: "cmd+c" }, rows)
+    assert again[0] is LauncherEffect.AskHotkey { .. }
+    let good = step_launcher(mut st, LauncherEvent.HotkeyPicked { spec: "opt+cmd+k" }, rows)
+    assert good[0] is LauncherEffect.SaveHotkey { spec: "opt+cmd+k" }
+}

@@ -55,3 +55,12 @@ For the Opus reviews, start two fresh Opus sessions that see only `review_prompt
 Hidden searches: any order 5/5, joined names 5/5, accents 5/5, nothing there 5/5, partial words 4/5, typos 3/5, folder and name 3/5, newest version 3/5, kind of file 1/5.
 
 Reviews: Astra 6, 6.5, 5.5 and 6, Opus 5.5 and 5.5. The first four read in full named the same top gaps: "help" finds nothing, "shortcut" leads to Apple's Shortcuts app, Cmd+K does nothing, and the search box does not say what to type.
+
+## Rounds
+
+| | Everyday tasks | Right file first, hidden | Reviews, lowest | Opens | Shows results | Program | Memory |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v0.8.2 | 6 of 16 | 34 of 45 | 5.5 | 2.2 ms | 14.2 ms | 0.73 MB | 18.3 MB |
+| Round 1 | 16 of 16 | 34 of 45 | 7 | 1.8 ms | 11.1 ms | 0.75 MB | 18.3 MB |
+
+Round 1 added help, picking a new shortcut in the window, actions on Cmd+K, a search box that says what to type, spoken rows for VoiceOver, and file search up to 200,000 files. Reviews: Astra 7.5 and 7.5, Opus 7 and 7. All four said that the opening list looks alphabetical instead of showing recent apps first, and that a file row does not hint at Cmd+K. Three named the weak scattered matches for "cal", and three the folder path repeated on every row while browsing.

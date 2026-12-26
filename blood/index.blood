@@ -152,7 +152,7 @@ priv fn push_entry_id(mut out: std.bytes.Bytes, index: Index, e: Entry) {
     out.push_str(kind_prefix(e.kind))
     out.push_byte(58u8)
     if e.kind == 1u8 || e.target_len == 0u32 {
-        out.push_bytes(entry_name_slice(index, e))
+        out.push_bytes(entry_label_slice(index, e))
     } else {
         out.push_bytes(entry_target_slice(index, e))
     }
@@ -1271,6 +1271,22 @@ priv fn push_cmd(
     append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 1u8, name, target, boost)
 }
 
+priv fn push_cmd_alias(
+    mut names: std.bytes.Bytes,
+    mut targets: std.bytes.Bytes,
+    mut initials: Vec<u8>,
+    mut hot: Vec<Entry>,
+    mut cold: Vec<Entry>,
+    alias: str,
+) {
+    let of = hot[hot.len() - 1u64]
+    let target = targets.view_of()[of.target_start.to_u64()..of.target_start.to_u64() + of.target_len.to_u64()].to_vec()
+    append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 1u8, alias, target, of.frecency_boost - 2)
+    let last = hot.len() - 1u64
+    hot[last].label_start = of.label_start
+    hot[last].label_len = of.label_len
+}
+
 priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup, app_names: Map<str, Vec<str>>) -> Index needs { std.sys.Fs } {
     let names = std.bytes.Bytes.with_capacity(8192)
     let targets = std.bytes.Bytes.with_capacity(16384)
@@ -1290,6 +1306,10 @@ priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup, app_names: 
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Search Files", "search files", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Edit Config", "open config", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Reload Config", "reload config", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Help", "show help", boosts, mut id_scratch)
+    push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Change Shortcut", "change shortcut", boosts, mut id_scratch)
+    push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Shortcut")
+    push_cmd_alias(mut names, mut targets, mut initials, mut hot, mut cold, "Hotkey")
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Left Half", "left half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Right Half", "right half", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Window: Top Half", "top half", boosts, mut id_scratch)

@@ -31,8 +31,11 @@ extern service MacUI {
     fn init(open_immediately: u32) -> i32 = "bc_ui_init";
     fn wait_event(mut query_buf: [u8], mut out_ev: UiEvent) -> i32 = "bc_ui_wait_event";
     fn clear_results() = "bc_ui_clear_results";
-    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], score: i64) = "bc_ui_push_result";
+    fn push_result(kind: u8, caps: u32, name: [u8], target: [u8], detail: [u8], score: i64) = "bc_ui_push_result";
     fn render_results(mode_flags: u32) = "bc_ui_render_results";
+    fn set_title(title: [u8]) = "bc_ui_set_title";
+    fn show_notice(message: [u8], capture: u32) = "bc_ui_show_notice";
+    fn try_hotkey(spec: [u8]) -> i32 = "bc_ui_try_hotkey";
     fn present_panel() = "bc_ui_present_panel";
     fn hide() = "bc_ui_hide";
     fn set_query(query: [u8], select_all: u32) = "bc_ui_set_query";
@@ -91,7 +94,7 @@ priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, mode_flags: u32) n
     while i < rows.len() {
         let r = rows[i]
         let caps = row_caps_of(r.kind, r.target) | (if row_is_running(r, recent_apps) { cap_running() } else { 0u32 })
-        MacUI.push_result(r.kind, caps, r.name, r.target, r.score)
+        MacUI.push_result(r.kind, caps, r.name, r.target, row_detail_of(r.kind, r.target), r.score)
         i += 1
     }
     MacUI.render_results(mode_flags)
@@ -179,8 +182,11 @@ priv fn render_ui_query(
 ) needs { std.sys.Fs, MacUI } {
     let norm_q = if qh.is_empty() { "" } else { normalize_history_query(qstr) }
     let fetch_limit: u64 = if norm_q.is_empty() { 8u64 } else { 24u64 }
-    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else if shows_inline_files(qstr) { mode_flag_inline_files() } else { 0u32 }
-    if qstr.starts_with(">") {
+    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else if shows_inline_files(qstr) { mode_flag_inline_files() } else if qstr.is_empty() && boosts.map.len() < new_user_opens() { mode_flag_new_user() } else { 0u32 }
+    MacUI.set_title("")
+    if is_help_query(qstr) {
+        help_rows(mut rows)
+    } else if qstr.starts_with(">") {
         query_file_index(fi, recent_fi, boosts, qstr, fetch_limit, mut m, mut rows)
         if !norm_q.is_empty() {
             apply_query_history_to_rows(index, false, qh, norm_q, cur_ts, 8u64, mut rows)
@@ -399,6 +405,34 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                 LauncherEffect.RenderQuery { query } => {
                     render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, query, mut m, mut scratch, mut top, mut rows)
                 }
+                LauncherEffect.RenderActions { row } => {
+                    MacUI.set_title(row.name)
+                    action_rows(row, mut rows)
+                    push_ui_rows(rows, recent_apps, mode_flag_actions())
+                }
+                LauncherEffect.AskHotkey { message } => {
+                    rows.clear()
+                    MacUI.set_title("Press a new shortcut")
+                    MacUI.show_notice(message, 1u32)
+                }
+                LauncherEffect.SaveHotkey { spec } => {
+                    let label = hotkey_label(spec)
+                    if MacUI.try_hotkey(spec) != 0 {
+                        MacUI.show_notice("Another app already uses ${label}. Press a different one.", 1u32)
+                    } else {
+                        let saved = save_hotkey(config_path, spec)
+                        if saved {
+                            state.cfg = load_config(config_path)
+                            state.last_cfg_stamp = MacUI.config_stamp(config_path)
+                            if !config_dir.is_empty() {
+                                MacUI.watch_config(config_dir)
+                            }
+                        }
+                        state.mode = PanelMode.Visible { query: "" }
+                        MacUI.set_title("")
+                        MacUI.show_notice(if saved { "Done. ${label} now opens Claret." } else { "${label} works until you quit. Claret could not save it." }, 0u32)
+                    }
+                }
                 LauncherEffect.PresentPanel => {
                     MacUI.present_panel()
                 }
@@ -489,6 +523,8 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         ItemAction.EditConfig => open_user_config(config_dir, config_path),
                         ItemAction.EnterFileSearch => -1,
                         ItemAction.ReloadConfig => -1,
+                        ItemAction.ChangeHotkey => -1,
+                        ItemAction.SetQuery { .. } => -1,
                     }
                     if act_rc == 0 {
                         let norm_q = normalize_history_query(query)
