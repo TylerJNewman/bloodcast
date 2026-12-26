@@ -2,10 +2,14 @@
 
 enum {
     BC_MAX_RESULTS = 8,
-    BC_HEADER_H = 58,
+    BC_HEADER_H = 66,
     BC_FOOTER_H = 32,
     BC_ROW_H = 42,
     BC_LIST_PAD = 10,
+    BC_EDGE = 26,
+    BC_TEXT_X = 62,
+    BC_CARET_GAP = 2,
+    BC_LABEL_INSET = 2,
     BC_EV_Q_CAP = 64,
     BC_WAKE_SUBTYPE = 0x4243,
     BC_WAKE_DATA1 = 0x4243574B,
@@ -340,7 +344,7 @@ static void bc_theme_apply_text(bc_theme_t *t) {
     if (t->is_light) {
         t->txt_pri_r = 22.0; t->txt_pri_g = 22.0; t->txt_pri_b = 26.0; t->txt_pri_a = 1.0;
         t->txt_sec_r = 46.0; t->txt_sec_g = 46.0; t->txt_sec_b = 54.0; t->txt_sec_a = 0.92;
-        t->txt_mut_r = 104.0; t->txt_mut_g = 104.0; t->txt_mut_b = 114.0; t->txt_mut_a = 0.82;
+        t->txt_mut_r = 104.0; t->txt_mut_g = 104.0; t->txt_mut_b = 114.0; t->txt_mut_a = 1.0;
         t->txt_path_sel_r = 68.0; t->txt_path_sel_g = 68.0; t->txt_path_sel_b = 78.0; t->txt_path_sel_a = 0.88;
     } else {
         t->txt_pri_r = 248.0; t->txt_pri_g = 248.0; t->txt_pri_b = 250.0; t->txt_pri_a = 1.0;
@@ -699,6 +703,21 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     return img;
 }
 
+static NSFont *bc_search_font(void) {
+    NSFont *f = [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular];
+    NSFontDescriptor *open = [f.fontDescriptor fontDescriptorByAddingAttributes:@{ (__bridge NSString *)kCTFontOpticalSizeAttribute: @17.0 }];
+    return [NSFont fontWithDescriptor:open size:20.0] ?: f;
+}
+
+static NSRect bc_label_frame(NSTextField *label, CGFloat x, CGFloat midY, CGFloat w) {
+    CGFloat h = ceil(label.intrinsicContentSize.height);
+    return NSMakeRect(x - BC_LABEL_INSET, floor((midY - h * 0.5) * 2.0) * 0.5, w, h);
+}
+
+static CGFloat bc_label_width(NSTextField *label) {
+    return ceil(label.intrinsicContentSize.width) + 2.0 * BC_LABEL_INSET;
+}
+
 @interface ClaretDropletView : NSView
 @end
 
@@ -797,21 +816,19 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
         self.iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
         [self addSubview:self.iconView];
 
-        self.runningDot = [[NSView alloc] initWithFrame:NSMakeRect(27, 3, 4, 4)];
+        self.runningDot = [[NSView alloc] initWithFrame:NSMakeRect(27, 4, 4, 4)];
         self.runningDot.wantsLayer = YES;
         self.runningDot.layer.cornerRadius = 2.0;
         self.runningDot.hidden = YES;
         [self addSubview:self.runningDot];
 
         self.titleLabel = [NSTextField labelWithString:@""];
-        self.titleLabel.frame = NSMakeRect(52, 11, 520, 20);
         self.titleLabel.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightMedium];
         self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:self.titleLabel];
 
         self.pathLabel = [NSTextField labelWithString:@""];
-        self.pathLabel.frame = NSMakeRect(348, 13, 256, 17);
-        self.pathLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+        self.pathLabel.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightRegular];
         self.pathLabel.textColor = bc_rgba(214, 174, 178, 0.56);
         self.pathLabel.alignment = NSTextAlignmentRight;
         self.pathLabel.lineBreakMode = NSLineBreakByTruncatingHead;
@@ -839,7 +856,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
     self.titleLabel.font = [NSFont systemFontOfSize:14.0 weight:selected ? NSFontWeightMedium : NSFontWeightRegular];
-    CGFloat detailW = !hasPath && self.pathLabel.stringValue.length > 0 ? ceil(self.pathLabel.intrinsicContentSize.width) + 4.0 : 0.0;
+    CGFloat detailW = !hasPath && self.pathLabel.stringValue.length > 0 ? bc_label_width(self.pathLabel) : 0.0;
     self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.runningDot.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.iconBg.layer.backgroundColor = bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, 0.12).CGColor;
@@ -854,33 +871,25 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
         self.titleLabel.textColor = bc_rgba(g_theme.txt_sec_r, g_theme.txt_sec_g, g_theme.txt_sec_b, g_theme.txt_sec_a);
         self.pathLabel.textColor = bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, g_theme.txt_mut_a);
     }
+    CGFloat textX = BC_TEXT_X - BC_LIST_PAD, right = rowW - (BC_EDGE - BC_LIST_PAD) + BC_LABEL_INSET;
+    CGFloat titleW = right - textX;
+    self.pathLabel.hidden = !hasPath && detailW == 0.0;
     if (hasPath) {
-        CGFloat avail = rowW - 64.0;
-        CGFloat titleW = MIN(floor(avail * 0.52), ceil(self.titleLabel.intrinsicContentSize.width) + 4.0);
-        CGFloat pathX = 52.0 + titleW + 8.0;
-        CGFloat pathW = rowW - pathX - 14.0;
-        if (pathW < 80.0) pathW = 80.0;
-        self.titleLabel.frame = NSMakeRect(52, 11, titleW, 20);
-        self.pathLabel.frame = NSMakeRect(pathX, 12, pathW, 17);
-        self.pathLabel.hidden = NO;
+        titleW = MIN(floor(titleW * 0.52), bc_label_width(self.titleLabel));
+        detailW = right - textX - titleW - 8.0;
     } else if (detailW > 0.0) {
-        CGFloat detailX = rowW - 14.0 - detailW;
-        self.titleLabel.frame = NSMakeRect(52, 11, detailX - 60.0, 20);
-        self.pathLabel.frame = NSMakeRect(detailX, 12, detailW, 17);
-        self.pathLabel.hidden = NO;
-    } else {
-        CGFloat titleW = rowW - 96.0;
-        if (titleW < 160.0) titleW = 160.0;
-        self.titleLabel.frame = NSMakeRect(52, 11, titleW, 20);
-        self.pathLabel.hidden = YES;
+        titleW -= detailW + 8.0;
     }
+    self.titleLabel.frame = bc_label_frame(self.titleLabel, textX, BC_ROW_H * 0.5, titleW);
+    CGFloat baseline = self.titleLabel.frame.origin.y + round((self.pathLabel.font.descender - self.titleLabel.font.descender) * 2.0) * 0.5 - 0.5;
+    self.pathLabel.frame = NSMakeRect(right - detailW, baseline, detailW, ceil(self.pathLabel.intrinsicContentSize.height));
     self.iconBg.hidden = !isCmd;
     if (isCmd) {
         self.iconView.frame = NSMakeRect(20, 12, 18, 18);
         if (@available(macOS 11.0, *)) {
             self.iconView.contentTintColor = selected
                 ? bc_rgba(g_theme.cmd_tint_sel_r, g_theme.cmd_tint_sel_g, g_theme.cmd_tint_sel_b, g_theme.cmd_tint_sel_a)
-                : bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, g_theme.txt_mut_a);
+                : bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, 0.85);
         }
     } else {
         self.iconView.frame = NSMakeRect(16, 8, 26, 26);
@@ -953,8 +962,8 @@ static NSAttributedString *bc_legend_text(void) {
         initWithString:@"●  Running"
             attributes:@{ NSParagraphStyleAttributeName: right, NSFontAttributeName: g_keys_label.font, NSForegroundColorAttributeName: g_keys_label.textColor }];
     [s addAttributes:@{
-        NSFontAttributeName: [NSFont systemFontOfSize:7.0],
-        NSBaselineOffsetAttributeName: @1.5,
+        NSFontAttributeName: [NSFont systemFontOfSize:4.7],
+        NSBaselineOffsetAttributeName: @2.5,
         NSForegroundColorAttributeName: bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0),
     } range:NSMakeRange(0, 1)];
     return s;
@@ -968,8 +977,9 @@ static void bc_layout_footer(void) {
         NSString *none = bc_has_query_text() ? @"Return to search in Finder  ·  Esc to clear" : @"Esc to close";
         g_keys_label.stringValue = bc_is_opening() ? @"" : picked ? g_result_keys[(NSUInteger)g_selected] : (g_result_count == 0 ? none : @"");
     }
-    CGFloat w = ceil(g_keys_label.intrinsicContentSize.width) + 4.0;
-    g_keys_label.frame = NSMakeRect(g_panel_w - 22.0 - w, 8, w, 16);
+    CGFloat midY = BC_FOOTER_H * 0.5, right = g_panel_w - BC_EDGE + 2.0 * BC_LABEL_INSET;
+    CGFloat w = bc_label_width(g_keys_label);
+    g_keys_label.frame = bc_label_frame(g_keys_label, right - w, midY, w);
     BOOL welcome = bc_is_welcome();
     if (g_heading_h > 0.0) {
         g_legend.attributedStringValue = bc_legend_text();
@@ -977,12 +987,12 @@ static void bc_layout_footer(void) {
     g_opens_label.hidden = !welcome || g_hotkey_label.length == 0;
     if (!g_opens_label.hidden) {
         g_opens_label.stringValue = [bc_hotkey_words() stringByAppendingString:@" opens Claret"];
-        CGFloat ow = ceil(g_opens_label.intrinsicContentSize.width) + 4.0;
-        g_opens_label.frame = NSMakeRect(g_panel_w - 22.0 - ow, 8, ow, 16);
+        CGFloat ow = bc_label_width(g_opens_label);
+        g_opens_label.frame = bc_label_frame(g_opens_label, right - ow, midY, ow);
     }
     g_hint_label.stringValue = bc_is_opening() ? @"Type “help” for tips" : g_note;
-    CGFloat hw = ceil(g_hint_label.intrinsicContentSize.width) + 4.0;
-    g_hint_label.frame = NSMakeRect(20, 8, hw, 16);
+    CGFloat hw = bc_label_width(g_hint_label);
+    g_hint_label.frame = bc_label_frame(g_hint_label, BC_EDGE, midY, hw);
     g_hint_label.hidden = g_capture || g_hint_label.stringValue.length == 0 || hw + w + 60.0 > g_panel_w;
 }
 
@@ -1051,14 +1061,18 @@ static BOOL bc_has_selection(void) {
 
 static void bc_apply_placeholder(void) {
     NSString *ph = g_title.length > 0 ? g_title : ([NSString stringWithUTF8String:g_cfg_placeholder] ?: @"");
-    CGFloat a = g_theme.is_light ? 0.85 : 0.8;
+    NSMutableParagraphStyle *room = [[NSMutableParagraphStyle alloc] init];
+    room.firstLineHeadIndent = BC_CARET_GAP;
+    room.lineBreakMode = NSLineBreakByTruncatingTail;
     g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
         initWithString:ph
             attributes:@{
                 NSForegroundColorAttributeName: g_title.length > 0
                     ? bc_rgba(g_theme.txt_pri_r, g_theme.txt_pri_g, g_theme.txt_pri_b, g_theme.txt_pri_a)
-                    : bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, a),
-                NSFontAttributeName: g_title.length > 0 ? [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold] : [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular],
+                    : bc_rgba(g_theme.txt_mut_r, g_theme.txt_mut_g, g_theme.txt_mut_b, 1.0),
+                NSFontAttributeName: g_title.length > 0 ? [NSFont systemFontOfSize:17.0 weight:NSFontWeightSemibold] : g_search_field.font,
+                NSBaselineOffsetAttributeName: g_title.length > 0 ? @-1.0 : @0.0,
+                NSParagraphStyleAttributeName: room,
             }];
 }
 
@@ -1104,19 +1118,19 @@ static void bc_position_panel_for_height(CGFloat totalH) {
             }
             [CATransaction commit];
         }
-        g_search_field.frame = NSMakeRect(48, headerY + 13, pw - 68, 30);
-        g_divider_top.frame = NSMakeRect(16, headerY, pw - 32, 1);
+        g_search_field.frame = bc_label_frame(g_search_field, BC_TEXT_X - 1.0, headerY + BC_HEADER_H * 0.5, pw - BC_TEXT_X - BC_EDGE + 2.0 * BC_LABEL_INSET);
+        g_divider_top.frame = NSMakeRect(BC_EDGE, headerY, pw - 2 * BC_EDGE, 1);
         if (g_droplet_view != nil) {
-            g_droplet_view.frame = NSMakeRect(18, headerY + 19, 20, 20);
+            g_droplet_view.frame = NSMakeRect(BC_EDGE + 3, headerY + (BC_HEADER_H - 20) * 0.5, 20, 20);
         }
-        g_empty_label.frame = NSMakeRect(20, 18 + BC_FOOTER_H, pw - 40, 22);
-        g_divider_bottom.frame = NSMakeRect(16, BC_FOOTER_H, pw - 32, 1);
+        g_empty_label.frame = NSMakeRect(20, 15 + BC_FOOTER_H, pw - 40, 22);
+        g_divider_bottom.frame = NSMakeRect(BC_EDGE, BC_FOOTER_H, pw - 2 * BC_EDGE, 1);
     }
 
     CGFloat listTop = headerY - BC_LIST_PAD - g_heading_h;
     g_heading.hidden = g_legend.hidden = g_heading_h == 0.0;
-    g_heading.frame = NSMakeRect(26, listTop + 5, 200, 16);
-    g_legend.frame = NSMakeRect(pw - 124, listTop + 5, 100, 16);
+    g_heading.frame = bc_label_frame(g_heading, BC_EDGE, listTop + 13.0, 200);
+    g_legend.frame = bc_label_frame(g_legend, pw - BC_EDGE - 100.0 + 2.0 * BC_LABEL_INSET, listTop + 13.0, 100);
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
         ClaretRowView *rv = g_row_views[i];
         if (i < g_result_count) {
@@ -1922,7 +1936,7 @@ static void bc_build_panel(void) {
     g_search_field.bordered = NO;
     g_search_field.drawsBackground = NO;
     g_search_field.focusRingType = NSFocusRingTypeNone;
-    g_search_field.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightRegular];
+    g_search_field.font = bc_search_font();
     g_search_field.delegate = g_delegate;
     [vev addSubview:g_search_field];
 
@@ -1947,7 +1961,7 @@ static void bc_build_panel(void) {
     }
 
     g_hint_label = [NSTextField labelWithString:@""];
-    g_hint_label.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    g_hint_label.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightRegular];
     g_hint_label.hidden = YES;
     [vev addSubview:g_hint_label];
     g_keys_label = [NSTextField labelWithString:@""];

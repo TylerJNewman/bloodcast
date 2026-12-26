@@ -392,7 +392,7 @@ pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str
     if (mode_flags & mode_flag_actions()) != 0u32 && kind == 0u8 { "↑↓ to choose  ·  Return to open with this app  ·  Esc to go back" }
     else if kind == 0u8 {
         let open = if running { "Return to switch" } else { "Return to open" }
-        if (mode_flags & mode_flag_opening()) != 0u32 { open } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
+        if (mode_flags & mode_flag_opening()) != 0u32 { "Press ${open}" } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
     }
     else if kind == 2u8 { "Return to open  ·  Command K to preview, copy or more" }
     else if kind == 3u8 {
