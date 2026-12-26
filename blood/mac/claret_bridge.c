@@ -117,13 +117,18 @@ void bc_ui_push_result(
     uint8_t kind, uint32_t caps,
     const uint8_t *name_ptr, size_t name_len,
     const uint8_t *target_ptr, size_t target_len,
-    const uint8_t *detail_ptr, size_t detail_len, int64_t score
+    const uint8_t *detail_ptr, size_t detail_len,
+    const uint8_t *keys_ptr, size_t keys_len, int64_t mtime
 ) {
-    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, detail_ptr, detail_len, score);
+    if (g_api != NULL) g_api->push_result(kind, caps, name_ptr, name_len, target_ptr, target_len, detail_ptr, detail_len, keys_ptr, keys_len, mtime);
 }
 
 void bc_ui_render_results(uint32_t mode_flags) {
     if (g_api != NULL) g_api->render_results(mode_flags);
+}
+
+void bc_ui_set_note(const uint8_t *note_ptr, size_t note_len, uint32_t first, uint32_t total) {
+    if (g_api != NULL) g_api->set_note(note_ptr, note_len, first, total);
 }
 
 void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len) {
@@ -176,6 +181,14 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
 
 int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
     return g_api != NULL ? g_api->quicklook_path(path_ptr, path_len) : -1;
+}
+
+int32_t bc_ui_copy_file(const uint8_t *path_ptr, size_t path_len) {
+    return g_api != NULL ? g_api->copy_file(path_ptr, path_len) : -1;
+}
+
+int32_t bc_ui_search_finder(const uint8_t *query_ptr, size_t query_len) {
+    return g_api != NULL ? g_api->search_finder(query_ptr, query_len) : -1;
 }
 
 int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len) {

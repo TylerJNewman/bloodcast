@@ -25,6 +25,7 @@ pub enum DismissReason {
 pub enum SecondaryOp {
     Reveal,
     Copy,
+    CopyFile,
     QuickLook,
     Tab,
 }
@@ -46,6 +47,7 @@ pub struct LauncherState {
     last_files_ts: u64,
     last_recent_ts: u64,
     cur_ts: u64,
+    scroll: u64,
 }
 
 pub enum LauncherEvent {
@@ -62,6 +64,7 @@ pub enum LauncherEvent {
     Back,
     ShowActions { row_index: u64 },
     TabBack,
+    ScrollTo { first: u64 },
     HotkeyPicked { spec: str },
     Quit,
 }
@@ -79,6 +82,7 @@ pub enum LauncherEffect {
     StartRecentWalk,
     ClearRecentIndex,
     StartAppsCheck,
+    SearchFinder { query: str },
     ExecuteAction { action: ItemAction, row: UiRow, query: str, now_ts: u64 },
     ExecuteSecondary { op: SecondaryOp, row: UiRow, query: str, now_ts: u64 },
     OpenUserConfig,
@@ -96,6 +100,7 @@ pub fn cap_tabbable() -> u32 { 16u32 }
 
 pub fn cap_running() -> u32 { 32u32 }
 pub fn cap_shows_hotkey() -> u32 { 64u32 }
+pub fn cap_file() -> u32 { 128u32 }
 
 pub fn max_result_rows() -> u64 { 8u64 }
 pub fn max_inline_files() -> u64 { 3u64 }
@@ -251,12 +256,12 @@ priv fn text_row(name: str, target: str) -> UiRow {
 
 pub fn help_rows(mut rows: Vec<UiRow>) {
     rows.clear()
-    rows.push(text_row("Open an app or file", "help:open"))
-    rows.push(text_row("Go back to the app you just used", "help:switch"))
+    rows.push(text_row("Search apps and files", "help:open"))
+    rows.push(text_row("Switch to a recent app", "help:switch"))
     rows.push(text_row("Search only files", "help:files"))
     rows.push(text_row("Browse folders", "help:folders"))
-    rows.push(text_row("See what you can do with a file", "help:actions"))
-    rows.push(text_row("Change Shortcut", "change shortcut"))
+    rows.push(text_row("Preview, copy or locate a file", "help:actions"))
+    rows.push(text_row("Change Claret's Shortcut", "change shortcut"))
 }
 
 pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
@@ -273,6 +278,9 @@ pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
     if (caps & cap_quicklookable()) != 0u32 {
         rows.push(text_row("Quick Look", "act:quicklook"))
     }
+    if row.kind == 2u8 || row.kind == 3u8 {
+        rows.push(text_row(if row.kind == 3u8 { "Copy Folder" } else { "Copy File" }, "act:copyfile"))
+    }
     if (caps & cap_copyable()) != 0u32 {
         rows.push(text_row(if row.kind == 1u8 { "Copy Link" } else { "Copy Path" }, "act:copy"))
     }
@@ -283,23 +291,73 @@ pub fn row_detail_of(kind: u8, target: str) -> str {
     else if target == "search files" { ">" }
     else if target == "open config" { "⌘," }
     else if target == "reload config" { "⌘R" }
-    else if target == "help:open" { "Type part of its name" }
-    else if target == "help:switch" { "Open Claret, then ↩" }
-    else if target == "help:files" { "Start with >" }
-    else if target == "help:folders" { "Start with ~/" }
-    else if target == "help:actions" { "⌘K" }
-    else if target == "act:browse" { "⇥" }
-    else if target == "act:reveal" { "⌘↩" }
-    else if target == "act:quicklook" { "⌘Y" }
-    else if target == "act:copy" { "⇧⌘C" }
+    else if target == "help:open" { "Type part of the name" }
+    else if target == "help:switch" { "Listed when Claret opens" }
+    else if target == "help:files" { "Try > invoice" }
+    else if target == "help:folders" { "Try ~/Documents/" }
+    else if target == "help:actions" { "Command K on any file" }
+    else if target == "act:open" { "Return  ↩" }
+    else if target == "act:browse" { "Tab  ⇥" }
+    else if target == "act:reveal" { "Command Return  ⌘↩" }
+    else if target == "act:quicklook" { "Command Y  ⌘Y" }
+    else if target == "act:copy" { "Shift Command C  ⇧⌘C" }
+    else if target == "act:copyfile" { "Command C  ⌘C" }
     else { "" }
+}
+
+pub fn max_browse_rows() -> u64 { 256u64 }
+
+pub fn scroll_start(first: u64, total: u64) -> u64 {
+    if total <= 8u64 { 0u64 } else if first > total - 8u64 { total - 8u64 } else { first }
+}
+
+pub fn keep_rows_from(first: u64, mut rows: Vec<UiRow>) {
+    let i: u64 = 0u64
+    while i < 8u64 && first + i < rows.len() {
+        rows.swap(i, first + i)
+        i += 1u64
+    }
+    rows.truncate(i)
+}
+
+pub fn list_note(mode_flags: u32, first: u64, shown: u64, found: u64) -> str {
+    if (mode_flags & mode_flag_browsing()) != 0u32 && found > shown {
+        "${first + 1u64}–${first + shown} of ${found}  ·  ${if found > max_browse_rows() { "Type to narrow" } else { "↑↓ for more" }}"
+    } else if (mode_flags & mode_flag_file_search()) != 0u32 {
+        "Files only"
+    } else {
+        ""
+    }
+}
+
+pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str {
+    if kind == 0u8 { if running { "Return to switch" } else { "Return to open" } }
+    else if kind == 2u8 { "Return to open  ·  Command K for actions" }
+    else if kind == 3u8 {
+        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go back  ·  Command K for actions" }
+        else { "Tab to look inside  ·  Return to open in Finder" }
+    }
+    else if target.starts_with("act:") { "↑↓ to choose  ·  Return to run  ·  Esc to go back" }
+    else if target == "help:open" { "Return to start searching  ·  Esc to go back" }
+    else if target == "help:switch" { "Return to see your recent apps  ·  Esc to go back" }
+    else if target == "help:files" { "Return to search files  ·  Esc to go back" }
+    else if target == "help:folders" { "Return to browse folders  ·  Esc to go back" }
+    else if target == "help:actions" { "Return to pick a file  ·  Esc to go back" }
+    else if target == "change shortcut" { "Return to change shortcut" }
+    else { "Return to run" }
 }
 
 priv fn act_icon_of(target: str) -> u32 {
     if target == "act:reveal" { 17u32 }
     else if target == "act:quicklook" { 18u32 }
-    else if target == "act:copy" { 19u32 }
+    else if target == "act:copy" { 27u32 }
+    else if target == "act:copyfile" { 19u32 }
     else if target == "act:browse" { 20u32 }
+    else if target == "help:open" { 23u32 }
+    else if target == "help:switch" { 24u32 }
+    else if target == "help:files" { 26u32 }
+    else if target == "help:folders" { 4u32 }
+    else if target == "help:actions" { 25u32 }
     else { 16u32 }
 }
 
@@ -316,7 +374,7 @@ pub fn row_caps_of(kind: u8, target: str) -> u32 {
                 caps |= cap_tabbable() | icon_bits
             }
             ItemAction.SetQuery { .. } => {
-                caps |= icon_bits
+                caps |= if target.starts_with("help:") { act_icon_of(target) << 8u32 } else { icon_bits }
             }
             ItemAction.ChangeHotkey => {
                 caps |= cap_shows_hotkey() | icon_bits
@@ -326,6 +384,9 @@ pub fn row_caps_of(kind: u8, target: str) -> u32 {
             }
             ItemAction.OpenPath { .. } => {
                 caps |= cap_dismiss_on_activate() | cap_revealable() | cap_copyable() | cap_quicklookable()
+                if kind == 2u8 || kind == 3u8 {
+                    caps |= cap_file()
+                }
                 if kind == 3u8 {
                     caps |= cap_tabbable()
                 }
@@ -387,6 +448,7 @@ pub fn make_launcher_state(home: str, move cfg: Config, walk_sig: u64, cfg_stamp
         last_files_ts: now_ts,
         last_recent_ts: 0u64,
         cur_ts: now_ts,
+        scroll: 0u64,
     }
 }
 
@@ -417,6 +479,8 @@ pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> L
         LauncherEvent.RowSecondary { op: SecondaryOp.Reveal, row_index: ev.row_index.to_u64(), now_ts: now_ts }
     } else if ev.kind == 6u32 {
         LauncherEvent.RowSecondary { op: SecondaryOp.Copy, row_index: ev.row_index.to_u64(), now_ts: now_ts }
+    } else if ev.kind == 18u32 {
+        LauncherEvent.RowSecondary { op: SecondaryOp.CopyFile, row_index: ev.row_index.to_u64(), now_ts: now_ts }
     } else if ev.kind == 7u32 {
         LauncherEvent.RowSecondary { op: SecondaryOp.Tab, row_index: ev.row_index.to_u64(), now_ts: now_ts }
     } else if ev.kind == 8u32 {
@@ -437,6 +501,8 @@ pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> L
         LauncherEvent.ShowActions { row_index: ev.row_index.to_u64() }
     } else if ev.kind == 16u32 {
         LauncherEvent.TabBack
+    } else if ev.kind == 19u32 {
+        LauncherEvent.ScrollTo { first: ev.row_index.to_u64() }
     } else if ev.kind == 17u32 {
         LauncherEvent.HotkeyPicked { spec: qstr.clone() }
     } else {
@@ -462,6 +528,7 @@ priv fn acted_row_of(mode: PanelMode) -> Option<UiRow> {
 
 priv fn go_to_query(mut state: LauncherState, q: str, select_all: bool, mut out: Vec<LauncherEffect>) {
     state.mode = PanelMode.Visible { query: q.clone() }
+    state.scroll = 0u64
     out.push(LauncherEffect.SyncQuery { query: q.clone(), select_all: select_all })
     out.push(LauncherEffect.RenderQuery { query: q.clone() })
 }
@@ -478,6 +545,7 @@ priv fn secondary_op_of(target: str) -> Option<SecondaryOp> {
     if target == "act:reveal" { .Some(SecondaryOp.Reveal) }
     else if target == "act:quicklook" { .Some(SecondaryOp.QuickLook) }
     else if target == "act:copy" { .Some(SecondaryOp.Copy) }
+    else if target == "act:copyfile" { .Some(SecondaryOp.CopyFile) }
     else if target == "act:browse" { .Some(SecondaryOp.Tab) }
     else { .None }
 }
@@ -533,6 +601,7 @@ priv fn run_secondary(mut state: LauncherState, op: SecondaryOp, row: UiRow, now
     let need = match op {
         SecondaryOp.Reveal => cap_revealable(),
         SecondaryOp.Copy => cap_copyable(),
+        SecondaryOp.CopyFile => cap_file(),
         SecondaryOp.QuickLook => cap_quicklookable(),
         SecondaryOp.Tab => 0u32,
     }
@@ -566,6 +635,7 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                 }
             }
             state.mode = PanelMode.Visible { query: active_q.clone() }
+            state.scroll = 0u64
             out.push(LauncherEffect.SyncQuery { query: active_q.clone(), select_all: resumed })
             out.push(LauncherEffect.RenderQuery { query: active_q.clone() })
             out.push(LauncherEffect.PresentPanel)
@@ -611,6 +681,7 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
         }
         LauncherEvent.QueryChanged { raw } => {
             state.mode = PanelMode.Visible { query: raw.clone() }
+            state.scroll = 0u64
             out.push(LauncherEffect.RenderQuery { query: raw.clone() })
         }
         LauncherEvent.FilesReady => {
@@ -678,6 +749,12 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                 out.push(LauncherEffect.RenderActions { row: row })
             }
         }
+        LauncherEvent.ScrollTo { first } => {
+            if state.mode is PanelMode.Visible { query } {
+                state.scroll = first
+                out.push(LauncherEffect.RenderQuery { query: query.clone() })
+            }
+        }
         LauncherEvent.HotkeyPicked { spec } => {
             if state.mode is PanelMode.PickingHotkey {
                 let problem = hotkey_problem(spec)
@@ -689,7 +766,13 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
             }
         }
         LauncherEvent.ActivateRow { row_index, now_ts } => {
-            if row_index < rows.len() {
+            if rows.is_empty() && state.mode is PanelMode.Visible { .. } {
+                let q = active_query_of(state.mode)
+                let words = std.text.from_utf8_lossy(trim_file_prefix(q))
+                if !words.is_empty() {
+                    close_with(mut state, LauncherEffect.SearchFinder { query: words }, mut out)
+                }
+            } else if row_index < rows.len() {
                 state.cur_ts = now_ts
                 if acted_row_of(state.mode) is .Some(acted) {
                     if secondary_op_of(rows[row_index].target) is .Some(op) {
@@ -697,6 +780,8 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                     } else {
                         activate_row(mut state, acted, now_ts, mut out)
                     }
+                } else if rows[row_index].kind == 3u8 && is_path_query(active_query_of(state.mode)) {
+                    run_secondary(mut state, SecondaryOp.Tab, rows[row_index], now_ts, mut out)
                 } else {
                     activate_row(mut state, rows[row_index], now_ts, mut out)
                 }

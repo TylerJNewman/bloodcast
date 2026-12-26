@@ -464,6 +464,31 @@ int32_t bc_ui_copy_text(const uint8_t *text_ptr, size_t text_len) {
     }
 }
 
+int32_t bc_ui_copy_file(const uint8_t *path_ptr, size_t path_len) {
+    if (path_ptr == NULL || path_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *path = [[NSString alloc] initWithBytes:path_ptr length:path_len encoding:NSUTF8StringEncoding];
+        if (path == nil || ![path hasPrefix:@"/"]) {
+            return -2;
+        }
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        return [pb writeObjects:@[ [NSURL fileURLWithPath:path] ]] ? 0 : -3;
+    }
+}
+
+int32_t bc_ui_search_finder(const uint8_t *query_ptr, size_t query_len) {
+    if (query_ptr == NULL || query_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *q = [[NSString alloc] initWithBytes:query_ptr length:query_len encoding:NSUTF8StringEncoding];
+        return q != nil && [[NSWorkspace sharedWorkspace] showSearchResultsForQueryString:q] ? 0 : -2;
+    }
+}
+
 typedef struct {
     NSUInteger count;
     CGFloat primary_h;

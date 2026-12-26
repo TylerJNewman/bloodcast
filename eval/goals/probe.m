@@ -24,7 +24,7 @@ static void p_note(NSString *op, const uint8_t *p, size_t n) {
 }
 #define STUB(n) static int32_t p_##n(const uint8_t *p, size_t l) { p_note(@#n, p, l); return 0; }
 STUB(open_app) STUB(open_path) STUB(open_url) STUB(run_shell_cmd) STUB(open_text_file)
-STUB(reveal_path) STUB(quicklook_path) STUB(copy_text) STUB(run_window_cmd)
+STUB(reveal_path) STUB(quicklook_path) STUB(copy_text) STUB(copy_file) STUB(search_finder) STUB(run_window_cmd)
 
 static double p_ms(void) { return (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - p_t0) / 1e6; }
 static void p_render(uint32_t f) { bc_ui_render_results(f); [g_panel displayIfNeeded]; [CATransaction flush]; p_type_ms = p_ms(); }
@@ -53,7 +53,7 @@ static NSDictionary *p_state(void) {
     NSMutableArray *text = [NSMutableArray array], *rows = [NSMutableArray array], *ax = [NSMutableArray array];
     for (NSWindow *w in NSApp.windows) if (w.isVisible && w.contentView && w.frame.size.width > 200) p_text(w.contentView, text);
     for (uint32_t i = 0; i < g_result_count; i++) {
-        [rows addObject:@{@"kind": @(g_result_kinds[i]), @"name": g_result_names[i], @"target": g_result_targets[i], @"score": @(g_result_scores[i])}];
+        [rows addObject:@{@"kind": @(g_result_kinds[i]), @"name": g_result_names[i], @"target": g_result_targets[i]}];
         ClaretRowView *r = g_row_views[i];
         [ax addObject:@{@"element": @(r.isAccessibilityElement), @"label": r.accessibilityLabel ?: @"", @"role": r.accessibilityRole ?: @""}];
     }
@@ -134,7 +134,7 @@ const bc_ui_api_t *bc_ui_api(uint32_t v) {
     if (r == NULL) return NULL;
     t = *r;
 #define SET(n) t.n = p_##n;
-    SET(open_app) SET(open_path) SET(open_url) SET(run_shell_cmd) SET(open_text_file) SET(reveal_path) SET(quicklook_path) SET(copy_text) SET(run_window_cmd)
+    SET(open_app) SET(open_path) SET(open_url) SET(run_shell_cmd) SET(open_text_file) SET(reveal_path) SET(quicklook_path) SET(copy_text) SET(copy_file) SET(search_finder) SET(run_window_cmd)
     t.init = p_init;
     t.render_results = p_render;
     t.present_panel = p_present;
