@@ -1085,7 +1085,7 @@ test "browsing a folder lists its folders first, each in name order" {
 }
 
 test "the bottom line says what the keys do for each kind of row" {
-    assert row_keys_of(0u8, "/a.app", true, mode_flag_opening()) == "Return to switch"
+    assert row_keys_of(0u8, "/a.app", true, mode_flag_opening()) == "Press Return to switch"
     assert row_keys_of(0u8, "/a.app", false, 0u32) == "Return to open  ·  Command K for more"
     assert row_keys_of(2u8, "/a.txt", false, 0u32).ends_with("Command K to preview, copy or more")
     assert row_keys_of(3u8, "/a", false, 0u32).starts_with("Tab to look inside")
