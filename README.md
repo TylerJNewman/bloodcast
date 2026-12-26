@@ -4,7 +4,7 @@ Claret (called BloodCast until v0.7.0) is a fast macOS launcher and Spotlight-fr
 
 ## What it does
 
-- Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, diacritic and macOS NFD folding (while preserving raw NFD bytes), zero-cost Damerau-1 typo fallback, noise-file downranking, local frecency (`~/.local/state/claret/frecency.tsv`), and query-conditioned selection memory (`~/.local/state/claret/query_history.tsv`).
+- Scans macOS app folders directly without Spotlight and ranks results by fuzzy score, prefix/acronym match, diacritic and macOS NFD folding (while preserving raw NFD bytes), zero-cost Damerau-1 typo fallback, file search by whole words, short forms, months, kinds (`beach photo`) and folder names with the newest version first, noise-file downranking, local frecency (`~/.local/state/claret/frecency.tsv`), and query-conditioned selection memory (`~/.local/state/claret/query_history.tsv`).
 - Opens and closes as a true nonactivating `NSPanel` (`canBecomeMainWindow = NO`, `animationBehavior = None`, outside-click global monitor, startup surface pre-warm, memoized row views) with zero macOS app activation switching, zero `[NSApp hide:nil]` handoff stalls, and a single atomic paint per open.
 - Dismisses immediately on `Return` with async app launching, window commands, and background frecency and query-history writes so activation never stalls the UI. Reopening within 10 seconds after blur or hotkey toggle resumes the last query selected for instant overwrite (`resume_secs` in config, `0` to disable).
 - Finds apps by the name macOS shows and by the names they also go by, so a renamed app still turns up under its old name (`cursor` and `grok build` both find Grok Build).

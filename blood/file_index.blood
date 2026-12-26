@@ -44,6 +44,7 @@ pub struct UiRow {
     id: str,
     score: i64,
     entry_idx: u64,
+    mtime: u64,
 }
 
 priv fn read_u16_le(b: [u8], off: u64) -> u16 {
@@ -233,7 +234,7 @@ pub fn parse_file_index_blob(blob: [u8]) -> FileIndex {
         is_dir.push(idir)
         mtime.push(mt)
 
-        if par != 0xFFFFFFFFu32 && mt > 0u64 {
+        if par != 0xFFFFFFFFu32 && mt > 0u64 && dep <= 2u8 {
             let idx_u32 = i.to_u32()
             let rlen = recent_top.len()
             if rlen < 32u64 || mt > mtime[recent_top[rlen - 1u64].to_u64()] {
@@ -479,6 +480,9 @@ priv fn ui_row_better(a: UiRow, b: UiRow) -> bool {
     if a.score != b.score {
         return a.score > b.score
     }
+    if a.mtime != b.mtime {
+        return a.mtime > b.mtime
+    }
     if a.name.len() != b.name.len() {
         return a.name.len() < b.name.len()
     }
@@ -488,17 +492,39 @@ priv fn ui_row_better(a: UiRow, b: UiRow) -> bool {
     bytes_lt(a.target, b.target)
 }
 
+priv fn row_goes_before(a: UiRow, b: UiRow, by_name: bool) -> bool {
+    if !by_name || a.score != b.score {
+        return ui_row_better(a, b)
+    }
+    let an: [u8] = a.name
+    let bn: [u8] = b.name
+    let i: u64 = 0u64
+    while i < an.len && i < bn.len {
+        let x = to_lower_ascii(an[i])
+        let y = to_lower_ascii(bn[i])
+        if x != y {
+            return x < y
+        }
+        i += 1u64
+    }
+    an.len < bn.len
+}
+
 priv fn insert_ui_row(mut rows: Vec<UiRow>, move row: UiRow, limit: u64) {
+    insert_row_ordered(mut rows, move row, limit, false)
+}
+
+priv fn insert_row_ordered(mut rows: Vec<UiRow>, move row: UiRow, limit: u64, by_name: bool) {
     if limit == 0u64 {
         return
     }
     let i: u64 = 0u64
     while i < rows.len() {
         if rows[i].target == row.target {
-            if ui_row_better(row, rows[i]) {
+            if row_goes_before(row, rows[i], by_name) {
                 rows[i] = move row
                 let p = i
-                while p > 0u64 && ui_row_better(rows[p], rows[p - 1u64]) {
+                while p > 0u64 && row_goes_before(rows[p], rows[p - 1u64], by_name) {
                     rows.swap(p, p - 1u64)
                     p -= 1u64
                 }
@@ -508,7 +534,7 @@ priv fn insert_ui_row(mut rows: Vec<UiRow>, move row: UiRow, limit: u64) {
         i += 1
     }
     let n = rows.len()
-    if n == limit && !ui_row_better(row, rows[n - 1u64]) {
+    if n == limit && !row_goes_before(row, rows[n - 1u64], by_name) {
         return
     }
     if n < limit {
@@ -518,7 +544,7 @@ priv fn insert_ui_row(mut rows: Vec<UiRow>, move row: UiRow, limit: u64) {
     }
     let pos = rows.len() - 1u64
     while pos > 0u64 {
-        if ui_row_better(rows[pos], rows[pos - 1u64]) {
+        if row_goes_before(rows[pos], rows[pos - 1u64], by_name) {
             rows.swap(pos, pos - 1u64)
             pos -= 1u64
         } else {
@@ -800,6 +826,7 @@ priv fn push_recent_from_fi(
             id: id_s,
             score: sc,
             entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+            mtime: fi.mtime[iu],
         }, limit)
         ri += 1
     }
@@ -1144,6 +1171,18 @@ priv fn search_one_file_index(
             return
         }
         let qb = norm.view_of()
+        if qb.len >= 2u64 {
+            let terms = split_query_terms(qb)
+            let worded = Vec.with_capacity<FileCand>(limit)
+            search_file_words(fi, terms, false, limit, mut worded)
+            if worded.is_empty() {
+                search_file_words(fi, terms, true, limit, mut worded)
+            }
+            push_file_cands(fi, boosts, worded, false, limit, mut chain_buf, mut path_buf, mut id_scratch, mut out)
+            if worded.len() == limit {
+                return
+            }
+        }
         let q_mask = compute_mask(qb)
         let spans_v = spans.view_of()
         let single_term = spans.len() == 1u64
@@ -1428,6 +1467,21 @@ priv fn search_one_file_index(
         }
     }
 
+    push_file_cands(fi, boosts, cands, last_slash == 0xFFFFFFFFFFFFFFFFu64, limit, mut chain_buf, mut path_buf, mut id_scratch, mut out)
+}
+
+priv fn push_file_cands(
+    fi: FileIndex,
+    boosts: BoostLookup,
+    cands: Vec<FileCand>,
+    letters_only: bool,
+    limit: u64,
+    mut chain_buf: Vec<u32>,
+    mut path_buf: std.bytes.Bytes,
+    mut id_scratch: std.bytes.Bytes,
+    mut out: Vec<UiRow>,
+) {
+    let nv = fi.names.view_of()
     let ci: u64 = 0u64
     while ci < cands.len() {
         let c = cands[ci]
@@ -1446,8 +1500,9 @@ priv fn search_one_file_index(
             name: std.text.from_utf8_lossy(nv[ns..ns + nl]),
             target: pstr,
             id: id_s,
-            score: c.score + boost,
+            score: (if letters_only { below_word_matches(c.score) } else { c.score }) + boost,
             entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+            mtime: c.mtime,
         }, limit)
         ci += 1
     }
@@ -1490,6 +1545,7 @@ pub fn query_file_index(
                         id: k.clone(),
                         score: 1000000000000 + boost,
                         entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+                        mtime: 0u64,
                     }, limit)
                 }
             }
@@ -1519,6 +1575,7 @@ pub fn query_file_index(
                         id: id_s,
                         score: 10 - fi.depth[i].to_i64(),
                         entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+                        mtime: 0u64,
                     }, limit)
                 }
                 i += 1
@@ -1612,6 +1669,7 @@ pub fn query_file_index(
                                 id: k.clone(),
                                 score: l_sc + d_sc + boost,
                                 entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+                                mtime: 0u64,
                             }, limit)
                         }
                     }
@@ -1670,6 +1728,7 @@ pub fn query_file_index(
                                     id: k.clone(),
                                     score: base_sc + boost,
                                     entry_idx: 0xFFFFFFFFFFFFFFFFu64,
+                                    mtime: 0u64,
                                 }, limit)
                             }
                         }
@@ -1786,14 +1845,15 @@ pub fn query_path_dir(
         id_scratch.push_str("file:")
         id_scratch.push_str(full)
         let id_s = (try id_scratch.to_str()).ok() ?? ""
-        insert_ui_row(mut out, UiRow {
+        insert_row_ordered(mut out, UiRow {
             kind: if is_d { 3u8 } else { 2u8 },
             name: item.name.clone(),
             target: full,
             id: id_s,
             score: sc,
             entry_idx: 0xFFFFFFFFFFFFFFFFu64,
-        }, limit)
+            mtime: 0u64,
+        }, limit, true)
         i += 1
     }
 }

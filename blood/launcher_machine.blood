@@ -103,6 +103,9 @@ pub fn min_inline_file_query() -> u64 { 3u64 }
 pub fn mode_flag_inline_files() -> u32 { 2u32 }
 pub fn mode_flag_new_user() -> u32 { 4u32 }
 pub fn mode_flag_actions() -> u32 { 8u32 }
+pub fn mode_flag_browsing() -> u32 { 16u32 }
+pub fn max_recent_apps() -> u64 { 5u64 }
+pub fn min_opening_rows() -> u64 { 4u64 }
 pub fn new_user_opens() -> u64 { 5u64 }
 
 pub fn shows_inline_files(q: str) -> bool {
@@ -243,7 +246,7 @@ pub fn is_help_query(q: str) -> bool {
 }
 
 priv fn text_row(name: str, target: str) -> UiRow {
-    UiRow { kind: 1u8, name: name.clone(), target: target.clone(), id: target.clone(), score: 0, entry_idx: 0u64 }
+    UiRow { kind: 1u8, name: name.clone(), target: target.clone(), id: target.clone(), score: 0, entry_idx: 0u64, mtime: 0u64 }
 }
 
 pub fn help_rows(mut rows: Vec<UiRow>) {
@@ -252,9 +255,8 @@ pub fn help_rows(mut rows: Vec<UiRow>) {
     rows.push(text_row("Go back to the app you just used", "help:switch"))
     rows.push(text_row("Search only files", "help:files"))
     rows.push(text_row("Browse folders", "help:folders"))
-    rows.push(text_row("Preview, copy or show a file in Finder", "help:actions"))
+    rows.push(text_row("See what you can do with a file", "help:actions"))
     rows.push(text_row("Change Shortcut", "change shortcut"))
-    rows.push(text_row("Edit Config", "open config"))
 }
 
 pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
@@ -370,6 +372,7 @@ pub fn clone_ui_row(r: UiRow) -> UiRow {
         id: r.id.clone(),
         score: r.score,
         entry_idx: r.entry_idx,
+        mtime: r.mtime,
     }
 }
 

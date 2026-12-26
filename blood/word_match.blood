@@ -1,0 +1,571 @@
+namespace claret
+
+priv struct WordTerm {
+    text: Vec<u8>,
+    mask: u32,
+    kind: u8,
+    month: u8,
+    filler: bool,
+}
+
+priv struct NameWords {
+    buf: Vec<u8>,
+    ends: Vec<u64>,
+    ext_at: u64,
+}
+
+priv struct TermHit {
+    cost: i64,
+    from: u64,
+    to: u64,
+}
+
+priv fn word_match_base() -> i64 { 600 }
+priv fn fuzzy_file_ceiling() -> i64 { 480 }
+
+priv fn below_word_matches(score: i64) -> i64 {
+    let top = fuzzy_file_ceiling()
+    if score > top { top + (score - top) / 16 } else { score }
+}
+
+priv fn in_word_list(word: [u8], list: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < list.len {
+        let s = i
+        while i < list.len && list[i] != 32u8 {
+            i += 1u64
+        }
+        if bytes_eq(word, list[s..i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn kind_of_word(w: [u8]) -> u8 {
+    if in_word_list(w, "photo photos picture pictures pic pics image images") { return 1u8 }
+    if in_word_list(w, "video videos movie movies clip clips film") { return 2u8 }
+    if in_word_list(w, "song songs music audio recording track sound") { return 3u8 }
+    if in_word_list(w, "spreadsheet spreadsheets sheet excel") { return 4u8 }
+    if in_word_list(w, "document documents doc docs word paper text") { return 5u8 }
+    if in_word_list(w, "presentation presentations slides slideshow deck powerpoint keynote") { return 6u8 }
+    if in_word_list(w, "folder folders directory") { return 7u8 }
+    if in_word_list(w, "file files") { return 8u8 }
+    0u8
+}
+
+priv fn kind_of_extension(ext: [u8]) -> u8 {
+    if in_word_list(ext, "jpg jpeg png heic heif gif webp tif tiff bmp raw dng svg") { return 1u8 }
+    if in_word_list(ext, "mp4 mov m4v avi mkv webm mpg mpeg") { return 2u8 }
+    if in_word_list(ext, "mp3 m4a wav aac flac aif aiff ogg") { return 3u8 }
+    if in_word_list(ext, "xlsx xls xlsm csv tsv numbers ods") { return 4u8 }
+    if in_word_list(ext, "doc docx pages rtf rtfd txt md odt pdf") { return 5u8 }
+    if in_word_list(ext, "ppt pptx key odp") { return 6u8 }
+    0u8
+}
+
+priv fn month_name(m: u8) -> str {
+    if m == 1u8 { "january" }
+    else if m == 2u8 { "february" }
+    else if m == 3u8 { "march" }
+    else if m == 4u8 { "april" }
+    else if m == 5u8 { "may" }
+    else if m == 6u8 { "june" }
+    else if m == 7u8 { "july" }
+    else if m == 8u8 { "august" }
+    else if m == 9u8 { "september" }
+    else if m == 10u8 { "october" }
+    else if m == 11u8 { "november" }
+    else { "december" }
+}
+
+priv fn month_of_word(w: [u8]) -> u8 {
+    if w.len < 3u64 {
+        return 0u8
+    }
+    let m: u8 = 1u8
+    while m <= 12u8 {
+        if starts_with_ci_bytes(month_name(m), w) {
+            return m
+        }
+        m += 1u8
+    }
+    0u8
+}
+
+priv fn is_digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    b >= 128u8 || is_alnum_ascii(b)
+}
+
+priv fn apostrophe_len(s: [u8], i: u64) -> u64 {
+    if s[i] == 39u8 {
+        return 1u64
+    }
+    if s[i] == 0xE2u8 && i + 2u64 < s.len && s[i + 1u64] == 0x80u8 && s[i + 2u64] == 0x99u8 {
+        return 3u64
+    }
+    0u64
+}
+
+priv fn split_query_terms(qb: [u8]) -> Vec<WordTerm> {
+    let out = Vec.with_capacity<WordTerm>(8u64)
+    let i: u64 = 0u64
+    while i < qb.len {
+        let text = Vec.with_capacity<u8>(16u64)
+        while i < qb.len {
+            let ap = apostrophe_len(qb, i)
+            if ap > 0u64 {
+                i += ap
+            } else if is_word_byte(qb[i]) {
+                text.push(to_lower_ascii(qb[i]))
+                i += 1u64
+            } else {
+                break
+            }
+        }
+        if !text.is_empty() {
+            let tv = text.view_of()
+            out.push(WordTerm {
+                mask: compute_mask(tv),
+                kind: kind_of_word(tv),
+                month: month_of_word(tv),
+                filler: in_word_list(tv, "a an and the of my for to in on from with latest newest recent"),
+                text: move text,
+            })
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn split_name_words(name: [u8], is_dir: bool, mut w: NameWords) {
+    w.buf.clear()
+    w.ends.clear()
+    let dot = name.len
+    if !is_dir {
+        let d = name.len
+        while d > 1u64 {
+            d -= 1u64
+            if name[d] == 46u8 {
+                if name.len - d <= 8u64 {
+                    dot = d
+                }
+                break
+            }
+        }
+    }
+    w.ext_at = 0xFFFFFFFFFFFFFFFFu64
+    let open = false
+    let i: u64 = 0u64
+    while i < name.len {
+        if i == dot {
+            if open {
+                w.ends.push(w.buf.len())
+                open = false
+            }
+            w.ext_at = w.ends.len()
+            i += 1u64
+            continue
+        }
+        let ap = apostrophe_len(name, i)
+        if ap > 0u64 {
+            i += ap
+            continue
+        }
+        let b = name[i]
+        if !is_word_byte(b) {
+            if open {
+                w.ends.push(w.buf.len())
+                open = false
+            }
+            i += 1u64
+            continue
+        }
+        if open && i > 0u64 {
+            let p = name[i - 1u64]
+            let camel = is_upper_ascii(b) && (is_lower_ascii(p) || (is_upper_ascii(p) && i + 1u64 < name.len && is_lower_ascii(name[i + 1u64])))
+            if camel || is_digit_byte(b) != is_digit_byte(p) {
+                w.ends.push(w.buf.len())
+            }
+        }
+        w.buf.push(to_lower_ascii(b))
+        open = true
+        i += 1u64
+    }
+    if open {
+        w.ends.push(w.buf.len())
+    }
+    if w.ext_at > w.ends.len() {
+        w.ext_at = w.ends.len()
+    }
+}
+
+priv fn bytes_at(hay: [u8], at: u64, want: [u8]) -> bool {
+    at + want.len <= hay.len && bytes_eq(hay[at..at + want.len], want)
+}
+
+priv fn word_start_of(w: NameWords, k: u64) -> u64 {
+    if k == 0u64 { 0u64 } else { w.ends[k - 1u64] }
+}
+
+priv fn is_word_end(w: NameWords, at: u64) -> bool {
+    let k: u64 = 0u64
+    while k < w.ends.len() {
+        if w.ends[k] == at {
+            return true
+        }
+        k += 1u64
+    }
+    false
+}
+
+priv fn place_month(month: u8, w: NameWords) -> Option<TermHit> {
+    let bv = w.buf.view_of()
+    let k: u64 = 0u64
+    while k < w.ends.len() {
+        let s = word_start_of(w, k)
+        let word = bv[s..w.ends[k]]
+        if month_of_word(word) == month {
+            return .Some(TermHit { cost: 6, from: s, to: w.ends[k] })
+        }
+        if word.len == 2u64 && is_digit_byte(word[0]) && is_digit_byte(word[1]) && (word[0] - 48u8) * 10u8 + (word[1] - 48u8) == month {
+            let after_year = k > 0u64 && w.ends[k - 1u64] - word_start_of(w, k - 1u64) == 4u64 && is_digit_byte(bv[w.ends[k - 1u64] - 1u64])
+            let before_year = k + 1u64 < w.ends.len() && w.ends[k + 1u64] - w.ends[k] == 4u64 && is_digit_byte(bv[w.ends[k]])
+            if after_year || before_year {
+                return .Some(TermHit { cost: 6, from: s, to: w.ends[k] })
+            }
+        }
+        k += 1u64
+    }
+    .None
+}
+
+priv fn place_term(t: WordTerm, w: NameWords, prev_to: u64) -> Option<TermHit> {
+    let bv = w.buf.view_of()
+    let tv = t.text.view_of()
+    let n = tv.len
+    let near_prefix = false
+    let near_at: u64 = 0u64
+    let k: u64 = 0u64
+    while k < w.ends.len() {
+        let s = word_start_of(w, k)
+        if bytes_at(bv, s, tv) {
+            if is_word_end(w, s + n) {
+                return .Some(TermHit { cost: 0, from: s, to: s + n })
+            }
+            if !near_prefix {
+                near_prefix = true
+                near_at = s
+            }
+        }
+        k += 1u64
+    }
+    if near_prefix {
+        return .Some(TermHit { cost: 8, from: near_at, to: near_at + n })
+    }
+    if prev_to > 0u64 && bytes_at(bv, prev_to, tv) {
+        return .Some(TermHit { cost: 8, from: prev_to, to: prev_to + n })
+    }
+    if n >= 4u64 && tv[n - 1u64] == 115u8 {
+        let one = tv[0u64..n - 1u64]
+        let j: u64 = 0u64
+        while j < w.ends.len() {
+            let s = word_start_of(w, j)
+            if bytes_at(bv, s, one) && is_word_end(w, s + one.len) {
+                return .Some(TermHit { cost: 8, from: s, to: s + one.len })
+            }
+            j += 1u64
+        }
+    }
+    if t.month != 0u8 {
+        return place_month(t.month, w)
+    }
+    .None
+}
+
+priv fn typo_allowance(t: WordTerm) -> u64 {
+    let tv = t.text.view_of()
+    let i: u64 = 0u64
+    while i < tv.len {
+        if tv[i] < 97u8 || tv[i] > 122u8 {
+            return 0u64
+        }
+        i += 1u64
+    }
+    if tv.len < 5u64 || tv.len > 24u64 {
+        0u64
+    } else if tv.len < 8u64 {
+        1u64
+    } else {
+        2u64
+    }
+}
+
+priv fn typo_distance(a: [u8], b: [u8], mut rows: Vec<u64>) -> u64 {
+    let wd = b.len + 1u64
+    rows.clear()
+    let i: u64 = 0u64
+    while i <= a.len {
+        let j: u64 = 0u64
+        while j <= b.len {
+            let v = if i == 0u64 {
+                j
+            } else if j == 0u64 {
+                i
+            } else {
+                let same = a[i - 1u64] == b[j - 1u64]
+                let best = rows[(i - 1u64) * wd + j - 1u64] + (if same { 0u64 } else { 1u64 })
+                let del = rows[(i - 1u64) * wd + j] + 1u64
+                let ins = rows[i * wd + j - 1u64] + 1u64
+                if del < best { best = del }
+                if ins < best { best = ins }
+                if i > 1u64 && j > 1u64 && a[i - 1u64] == b[j - 2u64] && a[i - 2u64] == b[j - 1u64] {
+                    let swap = rows[(i - 2u64) * wd + j - 2u64] + 1u64
+                    if swap < best { best = swap }
+                }
+                best
+            }
+            rows.push(v)
+            j += 1u64
+        }
+        i += 1u64
+    }
+    rows[a.len * wd + b.len]
+}
+
+priv fn place_typo(t: WordTerm, w: NameWords, mut rows: Vec<u64>) -> Option<TermHit> {
+    let allowed = typo_allowance(t)
+    if allowed == 0u64 {
+        return .None
+    }
+    let bv = w.buf.view_of()
+    let tv = t.text.view_of()
+    let best = allowed + 1u64
+    let from: u64 = 0u64
+    let to: u64 = 0u64
+    let k: u64 = 0u64
+    while k < w.ends.len() {
+        let s = word_start_of(w, k)
+        let e = w.ends[k]
+        if bv[s] == tv[0] && e - s + allowed >= tv.len && e - s <= tv.len + allowed {
+            let d = typo_distance(tv, bv[s..e], mut rows)
+            if d < best {
+                best = d
+                from = s
+                to = e
+            }
+        }
+        k += 1u64
+    }
+    if best <= allowed {
+        .Some(TermHit { cost: 40 * best.to_i64(), from: from, to: to })
+    } else {
+        .None
+    }
+}
+
+priv fn kind_matches(kind: u8, is_dir: bool, w: NameWords) -> bool {
+    if kind == 7u8 || kind == 8u8 {
+        return is_dir == (kind == 7u8)
+    }
+    if kind == 0u8 || is_dir || w.ext_at >= w.ends.len() {
+        return false
+    }
+    let bv = w.buf.view_of()
+    kind_of_extension(bv[word_start_of(w, w.ext_at)..bv.len]) == kind
+}
+
+priv fn is_version_word(w: NameWords, k: u64) -> bool {
+    let bv = w.buf.view_of()
+    let word = bv[word_start_of(w, k)..w.ends[k]]
+    if is_digit_byte(word[0]) {
+        return true
+    }
+    if word.len == 1u64 {
+        return word[0] == 118u8 && w.ends[k] < bv.len && is_digit_byte(bv[w.ends[k]])
+    }
+    in_word_list(word, "final draft copy new old")
+}
+
+priv fn score_name_words(terms: Vec<WordTerm>, folder_bits: u8, typos: bool, is_dir: bool, w: NameWords, mut rows: Vec<u64>) -> Option<i64> {
+    let score = word_match_base()
+    let covered: u64 = 0u64
+    let named: u64 = 0u64
+    let in_order = true
+    let starts = false
+    let prev_to: u64 = 0u64
+    let t: u64 = 0u64
+    while t < terms.len() {
+        let hit = place_term(terms[t], w, prev_to)
+        if hit is .None && typos && (folder_bits & (1u64 << t).to_u8()) == 0u8 {
+            hit = place_typo(terms[t], w, mut rows)
+        }
+        if hit is .Some(h) {
+            score -= h.cost
+            if h.from == 0u64 {
+                starts = true
+            }
+            if h.from < prev_to {
+                in_order = false
+            }
+            prev_to = h.to
+            let k: u64 = 0u64
+            while k < w.ends.len() && k < 64u64 {
+                if word_start_of(w, k) < h.to && w.ends[k] > h.from {
+                    covered |= 1u64 << k
+                }
+                k += 1u64
+            }
+            if !terms[t].filler {
+                named += 1u64
+            }
+        } else if (folder_bits & (1u64 << t).to_u8()) != 0u8 {
+            score -= 20
+        } else if kind_matches(terms[t].kind, is_dir, w) {
+            score -= 12
+            if terms.len() > 1u64 {
+                named += 1u64
+            }
+        } else if !terms[t].filler {
+            return .None
+        }
+        t += 1u64
+    }
+    if named == 0u64 {
+        return .None
+    }
+    if starts {
+        score += if in_order { 40 } else { 30 }
+    }
+    let whole = true
+    let k: u64 = 0u64
+    while k < w.ext_at && k < 64u64 {
+        if (covered & (1u64 << k)) == 0u64 && !is_version_word(w, k) {
+            whole = false
+            break
+        }
+        k += 1u64
+    }
+    if whole {
+        score += 30
+    }
+    if is_dir {
+        score -= 15
+    }
+    .Some(score)
+}
+
+priv fn search_file_words(fi: FileIndex, terms: Vec<WordTerm>, typos: bool, limit: u64, mut cands: Vec<FileCand>) {
+    let nt = terms.len()
+    if nt == 0u64 || nt > 8u64 {
+        return
+    }
+    let need = Vec.with_capacity<u32>(nt)
+    let slack = Vec.with_capacity<u32>(nt)
+    let certain: u64 = 0u64
+    let t: u64 = 0u64
+    while t < nt {
+        let flexible = terms[t].filler || terms[t].kind != 0u8 || terms[t].month != 0u8
+        let tl = terms[t].text.len()
+        let plural = tl >= 4u64 && terms[t].text[tl - 1u64] == 115u8
+        need.push(if flexible { 0u32 } else if plural { compute_mask(terms[t].text.view_of()[0u64..tl - 1u64]) } else { terms[t].mask })
+        slack.push(if typos { typo_allowance(terms[t]).to_u32() } else { 0u32 })
+        if !terms[t].filler {
+            certain += 1u64
+        }
+        t += 1u64
+    }
+    if certain == 0u64 {
+        return
+    }
+    let nv = fi.names.view_of()
+    let fv = fi.folded_names.view_of()
+    let masks = fi.masks.view_of()
+    let dir_slot = fi.dir_slot.view_of()
+    let folder_terms = Vec.filled<u8>(fi.dir_nodes.len(), 0u8)
+    let w = NameWords { buf: Vec.with_capacity<u8>(128u64), ends: Vec.with_capacity<u64>(16u64), ext_at: 0u64 }
+    let rows = Vec.with_capacity<u64>(256u64)
+    let n = fi.name_start.len()
+    let i: u64 = 0u64
+    while i < n {
+        let par = fi.parent[i]
+        if par == 0xFFFFFFFFu32 {
+            i += 1u64
+            continue
+        }
+        let pslot = dir_slot[par.to_u64()]
+        let above: u8 = if pslot != 0xFFFFFFFFu32 { folder_terms[pslot.to_u64()] } else { 0u8 }
+        let em = masks[i]
+        let can_match = true
+        let can_name = false
+        let k: u64 = 0u64
+        while k < nt {
+            let fits = (need[k] & ~em).popcount() <= slack[k]
+            if fits {
+                can_name = true
+            } else if (above & (1u64 << k).to_u8()) == 0u8 {
+                can_match = false
+            }
+            k += 1u64
+        }
+        let slot = dir_slot[i]
+        let own = above
+        if can_name && (can_match || slot != 0xFFFFFFFFu32) {
+            let fl = fi.fold_len[i].to_u64()
+            let src = if fl > 0u64 { fv } else { nv }
+            let ns = if fl > 0u64 { fi.fold_start[i].to_u64() } else { fi.name_start[i].to_u64() }
+            let nl = if fl > 0u64 { fl } else { fi.name_len[i].to_u64() }
+            let name = src[ns..ns + nl]
+            let is_dir = fi.is_dir[i] != 0u8
+            split_name_words(name, is_dir, mut w)
+            if can_match {
+                if score_name_words(terms, above, typos, is_dir, w, mut rows) is .Some(sc) {
+                    insert_file_cand(mut cands, FileCand { score: sc + noise_file_penalty(name), mtime: fi.mtime[i], idx: i.to_u32(), depth: fi.depth[i], name_len: fi.name_len[i] }, limit)
+                }
+            }
+            if slot != 0xFFFFFFFFu32 {
+                let f: u64 = 0u64
+                while f < nt {
+                    let bit = (1u64 << f).to_u8()
+                    if (own & bit) == 0u8 {
+                        if place_term(terms[f], w, 0u64) is .Some(_) {
+                            own |= bit
+                        } else if typos && place_typo(terms[f], w, mut rows) is .Some(_) {
+                            own |= bit
+                        }
+                    }
+                    f += 1u64
+                }
+            }
+        }
+        if slot != 0xFFFFFFFFu32 {
+            folder_terms[slot.to_u64()] = own
+        }
+        i += 1u64
+    }
+}
+
+pub fn min_strong_app_score() -> i64 { 260 }
+
+priv fn name_has_terms(name: str, terms: Vec<WordTerm>) -> bool {
+    let folded = std.bytes.Bytes.with_capacity(64u64)
+    fold_utf8_into(name, false, mut folded)
+    let w = NameWords { buf: Vec.with_capacity<u8>(64u64), ends: Vec.with_capacity<u64>(8u64), ext_at: 0u64 }
+    split_name_words(folded.view_of(), true, mut w)
+    let prev_to: u64 = 0u64
+    let t: u64 = 0u64
+    while t < terms.len() {
+        if place_term(terms[t], w, prev_to) is .Some(h) {
+            prev_to = h.to
+        } else {
+            return false
+        }
+        t += 1u64
+    }
+    true
+}

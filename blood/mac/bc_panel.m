@@ -687,11 +687,12 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     [CATransaction setDisableActions:YES];
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
-    CGFloat detailW = isCmd && self.pathLabel.stringValue.length > 0 ? ceil(self.pathLabel.intrinsicContentSize.width) + 4.0 : 0.0;
+    CGFloat detailW = !hasPath && self.pathLabel.stringValue.length > 0 ? ceil(self.pathLabel.intrinsicContentSize.width) + 4.0 : 0.0;
     self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.runningDot.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.iconBg.layer.backgroundColor = bc_rgba(g_theme.cmd_bg_r, g_theme.cmd_bg_g, g_theme.cmd_bg_b, g_theme.cmd_bg_a).CGColor;
     self.returnHint.textColor = bc_rgba(g_theme.hint_r, g_theme.hint_g, g_theme.hint_b, g_theme.hint_a);
+    self.returnHint.stringValue = @"↩";
     self.returnHint.frame = NSMakeRect(rowW - 36.0, 13, 24, 16);
     if (selected) {
         self.layer.backgroundColor = bc_rgba(g_theme.row_bg_r, g_theme.row_bg_g, g_theme.row_bg_b, g_theme.row_bg_a).CGColor;
@@ -711,11 +712,17 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     }
     if (hasPath) {
         CGFloat avail = rowW - 64.0;
-        CGFloat titleW = floor(avail * 0.52);
+        CGFloat titleW = MIN(floor(avail * 0.52), ceil(self.titleLabel.intrinsicContentSize.width) + 4.0);
         CGFloat pathX = 52.0 + titleW + 8.0;
         CGFloat rightPad = selected ? 38.0 : 14.0;
         CGFloat pathW = rowW - pathX - rightPad;
         if (pathW < 80.0) pathW = 80.0;
+        if (selected) {
+            self.returnHint.stringValue = kind == 3 ? @"Look inside ⇥   ↩" : @"Actions ⌘K   ↩";
+            CGFloat hintW = ceil(self.returnHint.intrinsicContentSize.width) + 4.0;
+            self.returnHint.frame = NSMakeRect(rowW - 12.0 - hintW, 13, hintW, 16);
+            pathW = rowW - pathX - hintW - 26.0;
+        }
         self.titleLabel.frame = NSMakeRect(52, 12, titleW, 20);
         self.pathLabel.frame = NSMakeRect(pathX, 13, pathW, 17);
         self.pathLabel.hidden = NO;
@@ -2097,6 +2104,7 @@ void bc_ui_render_results(uint32_t mode_flags) {
             NSString *nm = g_result_names[i];
             if (![rv.titleLabel.stringValue isEqualToString:nm]) {
                 rv.titleLabel.stringValue = nm;
+                rv.lastSelected = -1;
             }
             rv.runningDot.hidden = (g_result_caps[i] & BC_CAP_RUNNING) == 0;
             NSImage *icon = bc_icon_for_result(g_result_kinds[i], g_result_caps[i], g_result_targets[i]);
@@ -2104,7 +2112,7 @@ void bc_ui_render_results(uint32_t mode_flags) {
                 rv.iconView.image = icon;
             }
             NSString *pstr = (g_result_kinds[i] == 2 || g_result_kinds[i] == 3)
-                ? bc_display_parent_path(g_result_targets[i])
+                ? ((g_mode_flags & BC_MODE_BROWSING) != 0u ? @"" : bc_display_parent_path(g_result_targets[i]))
                 : g_result_details[i];
             if (![rv.pathLabel.stringValue isEqualToString:pstr]) {
                 rv.pathLabel.stringValue = pstr;

@@ -51,6 +51,7 @@ enum {
     BC_MODE_INLINE_FILES = 1u << 1,
     BC_MODE_NEW_USER = 1u << 2,
     BC_MODE_ACTIONS = 1u << 3,
+    BC_MODE_BROWSING = 1u << 4,
 };
 
 typedef struct {
