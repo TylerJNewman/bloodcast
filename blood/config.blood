@@ -70,12 +70,12 @@ priv fn move_into_place(old_path: str, new_path: str) -> bool needs { std.sys.Fs
     }
 }
 
-pub fn adopt_bloodcast_files(home: str) -> bool needs { std.sys.Fs } {
+pub fn adopt_bloodcast_files(home: str, own_frecency: bool) -> bool needs { std.sys.Fs } {
     if home.is_empty() {
         return true
     }
     let cfg_ok = move_into_place(std.path.join(home, ".config/bloodcast/config.tsv"), default_config_path(home))
-    let frec_ok = move_into_place(std.path.join(home, ".local/state/bloodcast/frecency.tsv"), std.path.join(home, ".local/state/claret/frecency.tsv"))
+    let frec_ok = own_frecency || move_into_place(std.path.join(home, ".local/state/bloodcast/frecency.tsv"), std.path.join(home, ".local/state/claret/frecency.tsv"))
     let qh_ok = move_into_place(std.path.join(home, ".local/state/bloodcast/query_history.tsv"), default_query_history_path(home))
     cfg_ok && frec_ok && qh_ok
 }

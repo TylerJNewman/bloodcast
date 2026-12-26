@@ -302,9 +302,6 @@ priv fn commit_usage_after_action(
 }
 
 priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
-    if !adopt_bloodcast_files(home) {
-        std.sys.Stdio.eprintln("claret: could not move all BloodCast settings and history")
-    }
     let now_ts = wall_secs()
     let frec_table = try {
         load_frecency_table(frec_path, allow_missing)?

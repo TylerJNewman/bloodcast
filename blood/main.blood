@@ -251,9 +251,16 @@ priv fn next_flag_value(args: Vec<str>, idx: u64, flag: str) -> str needs { std.
     val.clone()
 }
 
+priv fn adopt_or_warn(home: str, own_frecency: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    if !adopt_bloodcast_files(home, own_frecency) {
+        std.sys.Stdio.eprintln("claret: could not move all BloodCast settings and history")
+    }
+}
+
 pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, MacUI } {
     let is_bundle = MacUI.is_app_bundle() != 0u32
     if is_bundle && (args.is_empty() || (args.len() == 1u64 && args[0].starts_with("-psn_"))) {
+        adopt_or_warn(home, false)
         return run_ui(home, default_frecency_path(home), true, true)
     }
     let has_ui = false
@@ -392,6 +399,10 @@ pub fn run(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             std.sys.Stdio.eprintln("Unknown argument: ${flag}")
             return 2u8
         }
+    }
+
+    if has_ui || has_record || live_mode {
+        adopt_or_warn(home, has_frec)
     }
 
     if ui_background && !has_ui {

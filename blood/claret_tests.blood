@@ -903,8 +903,11 @@ test "settings and history from BloodCast move once and never replace Claret fil
         std.sys.Fs.make_dir_all("/home/u/.local/state/claret")?
         std.sys.Fs.write("/home/u/.local/state/claret/query_history.tsv", std.bytes.of_str("new"))?
         std.sys.Fs.write("/home/u/.local/state/bloodcast/query_history.tsv", std.bytes.of_str("old"))?
-        assert adopt_bloodcast_files("/home/u")
-        assert adopt_bloodcast_files("/home/u")
+        assert adopt_bloodcast_files("/home/u", true)
+        let kept = std.sys.Fs.exists("/home/u/.local/state/bloodcast/frecency.tsv")?
+        assert kept
+        assert adopt_bloodcast_files("/home/u", false)
+        assert adopt_bloodcast_files("/home/u", false)
         assert load_config(default_config_path("/home/u")).theme == "slate"
         assert std.sys.Fs.read_text("/home/u/.local/state/claret/frecency.tsv")? == "old"
         assert std.sys.Fs.read_text(default_query_history_path("/home/u"))? == "new"
