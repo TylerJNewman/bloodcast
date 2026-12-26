@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, json, math, os, shutil, subprocess, tempfile, time
+import argparse, json, math, os, shutil, subprocess, time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -7,7 +7,7 @@ from claret_probe import CMD, CTRL, ROOT, SHIFT, Claret, build_probe, make_home
 
 HERE = Path(__file__).parent
 HOLDOUT = Path.home() / ".local/share/claret-evals/holdout.json"
-LIMITS = {"open_p95_ms": 16.0, "type_p95_ms": 16.0, "app_mb": 1.0, "memory_mb": 25.0, "idle_cpu_pct": 0.5}
+LIMITS = {"open_p95_ms": 16.0, "type_p95_ms": 25.0, "app_mb": 1.0, "memory_mb": 25.0, "idle_cpu_pct": 0.5}
 
 
 def p95(v):
@@ -215,7 +215,11 @@ def main():
     ap.add_argument("--only", choices=["find", "jobs", "limits", "shots"])
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
-    tmp = os.path.realpath(tempfile.mkdtemp(prefix="claret-goals-"))
+    tmp = "/private/tmp/claret-goals"
+    try:
+        os.mkdir(tmp, 0o700)
+    except FileExistsError:
+        raise SystemExit(f"{tmp} exists. Another run is using it, or one crashed: check, then delete it.")
     res = {"commit": subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], text=True).strip(), "load": os.getloadavg()[0]}
     try:
         dylib = Path(tmp) / "probe.dylib"

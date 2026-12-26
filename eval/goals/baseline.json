@@ -1,6 +1,6 @@
 {
- "commit": "0ed1230",
- "load": 22.6279296875,
+ "commit": "b8310e1",
+ "load": 56.71337890625,
  "find": {
   "right_first": 28,
   "of": 45,
@@ -114,14 +114,14 @@
   ]
  },
  "find_unseen": {
-  "right_first": 35,
+  "right_first": 34,
   "of": 45,
-  "shown_at_all": 36,
-  "pct": 77.8,
+  "shown_at_all": 35,
+  "pct": 75.6,
   "by_family": {
    "any_order": "5/5",
    "partial_words": "4/5",
-   "typo": "4/5",
+   "typo": "3/5",
    "joined_names": "5/5",
    "folder_and_name": "3/5",
    "kind_word": "1/5",
@@ -154,13 +154,13 @@
  },
  "limits": {
   "open_p95_ms": {
-   "value": 1.4,
+   "value": 2.2,
    "limit": 16.0,
    "ok": true
   },
   "type_p95_ms": {
-   "value": 13.6,
-   "limit": 16.0,
+   "value": 14.2,
+   "limit": 25.0,
    "ok": true
   },
   "app_mb": {
@@ -169,12 +169,12 @@
    "ok": true
   },
   "memory_mb": {
-   "value": 18.7,
+   "value": 18.3,
    "limit": 25.0,
    "ok": true
   },
   "idle_cpu_pct": {
-   "value": 0.1,
+   "value": 0.0,
    "limit": 0.5,
    "ok": true
   }

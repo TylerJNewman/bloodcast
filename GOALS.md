@@ -12,21 +12,21 @@ Three goals are climbed. The limits must hold in every round.
 
 | Limit | v0.8.2 | Must stay at or under |
 |---|---:|---:|
-| Opening the window, slowest 5% | 1.4 ms | 16 ms |
-| Showing results after typing, slowest 5% | 13.6 ms | 16 ms |
+| Opening the window, slowest 5% | 2.2 ms | 16 ms |
+| Showing results after typing, slowest 5% | 14.2 ms | 25 ms |
 | Program files | 0.73 MB | 1.0 MB |
-| Memory, with a small test home folder | 18.7 MB | 25 MB |
-| Processor use when idle | 0.1% | 0.5% |
+| Memory, with a small test home folder | 18.3 MB | 25 MB |
+| Processor use when idle | 0.0% | 0.5% |
 
 `build.sh`, the 60-case search suite and the rest of CI must also stay green. The five `nothing_there` searches must stay at 5 of 5, so that Claret never pads results to score better.
 
-The times start when the request reaches Claret, so they leave out the key press itself. They are one Mac's numbers, not a comparison with other launchers.
+The times start when the request reaches Claret, so they leave out the key press itself. Unchanged builds gave 11 to 17 ms for showing results, so small moves there mean nothing. They are one Mac's numbers, not a comparison with other launchers.
 
 ## One round
 
 1. Pick one change from the failed tasks, the missed searches in `find_dev.json`, or the reviewers' problems. Goal 1 comes first, then 2, then 3.
 2. Build it and run `score.py`. Undo the change if its goal does not improve or a limit breaks.
-3. If it improved, run `score.py --holdout --shots DIR`. Goals 1 and 2 may not fall. For goal 2, the hidden searches must improve by at least 2, because one of the repeated baseline runs came out one search higher.
+3. If it improved, run `score.py --holdout --shots DIR`. Goals 1 and 2 may not fall. For goal 2, the hidden searches must improve by at least 2. Repeated runs give the same score, but one search is too small a gain to trust.
 4. After a batch of kept changes that people can see, get new reviews: two from Astra and two from Opus, each in a new session that has seen no earlier score, target or change list. Whoever built the change never reviews it. The lowest score counts.
 5. Turn the problems both reviewers name into the next round's changes.
 
