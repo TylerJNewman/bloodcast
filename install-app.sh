@@ -134,9 +134,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.8.1</string>
+    <string>0.8.2</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -164,6 +164,7 @@ let plist: [String: Any] = [
     "Label": "com.tylerjnewman.claret",
     "ProgramArguments": [args[2], "--ui", "--background"],
     "RunAtLoad": true,
+    "ProcessType": "Interactive",
     "StandardOutPath": args[3],
     "StandardErrorPath": args[3],
     "EnvironmentVariables": ["HOME": args[4]],

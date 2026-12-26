@@ -11,6 +11,7 @@ const char *const BC_APP_DIRS[] = {
 static NSString *const BC_FINDER_PATH = @"/System/Library/CoreServices/Finder.app";
 static const NSUInteger BC_MAX_APP_NAMES = 7;
 static const int64_t BC_FOCUS_SETTLE_NS = 250 * (int64_t)NSEC_PER_MSEC;
+static const int64_t BC_RUNNING_DEBOUNCE_NS = 60 * (int64_t)NSEC_PER_MSEC;
 
 static pthread_mutex_t g_names_mu = PTHREAD_MUTEX_INITIALIZER;
 static NSData *g_names_blob = nil;
@@ -19,7 +20,10 @@ static NSSet<NSString *> *g_known_paths = nil;
 static NSMutableDictionary<NSString *, NSArray *> *g_name_cache = nil;
 
 static NSMutableArray<NSNumber *> *g_mru_pids = nil;
-static id g_activate_obs = nil;
+static NSMutableArray *g_app_observers = nil;
+static dispatch_queue_t g_running_queue = nil;
+static NSArray<NSArray *> *g_running_apps = nil;
+static uint64_t g_running_gen = 0;
 
 static NSString *bc_clean_app_name(id raw) {
     if (![raw isKindOfClass:[NSString class]]) {
@@ -152,10 +156,45 @@ static void bc_note_active_app(NSRunningApplication *app) {
     [g_mru_pids insertObject:pid atIndex:0];
 }
 
-void bc_apps_track_start(void) {
-    if (g_activate_obs != nil) {
+static NSArray<NSArray *> *bc_read_running_apps(void) {
+    NSMutableArray<NSArray *> *apps = [NSMutableArray array];
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular && !app.isTerminated) {
+            [apps addObject:@[@(app.processIdentifier), app.bundleURL.path ?: @"", app.bundleIdentifier ?: @""]];
+        }
+    }
+    return apps;
+}
+
+static void bc_running_apps_changed(void) {
+    if (g_running_queue == nil) {
         return;
     }
+    uint64_t gen = ++g_running_gen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, BC_RUNNING_DEBOUNCE_NS), dispatch_get_main_queue(), ^{
+        if (gen != g_running_gen || g_running_queue == nil) {
+            return;
+        }
+        dispatch_async(g_running_queue, ^{
+            @autoreleasepool {
+                NSArray<NSArray *> *apps = bc_read_running_apps();
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (gen == g_running_gen) {
+                        g_running_apps = apps;
+                    }
+                });
+            }
+        });
+    });
+}
+
+void bc_apps_track_start(void) {
+    if (g_app_observers != nil) {
+        return;
+    }
+    g_app_observers = [NSMutableArray array];
+    g_running_queue = dispatch_queue_create("com.tylerjnewman.claret.running-apps",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     g_mru_pids = [NSMutableArray array];
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -166,7 +205,7 @@ void bc_apps_track_start(void) {
         }
     }
     bc_note_active_app(ws.frontmostApplication);
-    g_activate_obs = [ws.notificationCenter
+    [g_app_observers addObject:[ws.notificationCenter
         addObserverForName:NSWorkspaceDidActivateApplicationNotification
                     object:nil
                      queue:[NSOperationQueue mainQueue]
@@ -177,7 +216,31 @@ void bc_apps_track_start(void) {
                 bc_note_active_app(app);
             }
         });
-    }];
+        bc_running_apps_changed();
+    }]];
+    [g_app_observers addObject:[ws.notificationCenter
+        addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        bc_running_apps_changed();
+    }]];
+    [g_app_observers addObject:[ws.notificationCenter
+        addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+        NSNumber *gone = @(app.processIdentifier);
+        [g_mru_pids removeObject:gone];
+        g_running_apps = [g_running_apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSArray *entry, NSDictionary *vars) {
+            (void)vars;
+            return ![entry[0] isEqual:gone];
+        }]];
+        bc_running_apps_changed();
+    }]];
+    bc_running_apps_changed();
 }
 
 uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
@@ -194,23 +257,22 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
         NSNumber *current = front != nil && front.processIdentifier > 0 && front.processIdentifier != getpid()
             ? @(front.processIdentifier)
             : g_mru_pids.firstObject;
-        NSMutableDictionary<NSNumber *, NSRunningApplication *> *live = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSNumber *, NSArray *> *live = [NSMutableDictionary dictionary];
         NSMutableArray<NSNumber *> *order = [NSMutableArray array];
-        for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
-            if (app.activationPolicy == NSApplicationActivationPolicyRegular && !app.isTerminated) {
-                NSNumber *pid = @(app.processIdentifier);
-                live[pid] = app;
-                if (![g_mru_pids containsObject:pid]) {
-                    [order addObject:pid];
-                }
+        if (g_running_apps == nil) {
+            g_running_apps = bc_read_running_apps();
+        }
+        for (NSArray *app in g_running_apps) {
+            NSNumber *pid = app[0];
+            live[pid] = app;
+            if (![g_mru_pids containsObject:pid]) {
+                [order addObject:pid];
             }
         }
         NSUInteger seen_count = 0;
-        for (NSNumber *pid in [g_mru_pids copy]) {
+        for (NSNumber *pid in g_mru_pids) {
             if (live[pid] != nil) {
                 [order insertObject:pid atIndex:seen_count++];
-            } else {
-                [g_mru_pids removeObject:pid];
             }
         }
         if (current != nil && live[current] != nil) {
@@ -222,10 +284,9 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
             [paths addObject:@"-"];
         }
         for (NSNumber *pid in order) {
-            NSRunningApplication *app = live[pid];
-            NSString *path = app.bundleURL.path;
-            if (path == nil || ![known containsObject:path]) {
-                path = app.bundleIdentifier != nil ? by_id[app.bundleIdentifier] : nil;
+            NSString *path = live[pid][1];
+            if (![known containsObject:path]) {
+                path = by_id[live[pid][2]];
             }
             if (path != nil || [pid isEqual:current]) {
                 [paths addObject:path ?: @"-"];
@@ -237,9 +298,11 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
 }
 
 void bc_apps_shutdown(void) {
-    if (g_activate_obs != nil) {
-        [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:g_activate_obs];
-        g_activate_obs = nil;
+    for (id obs in g_app_observers) {
+        [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:obs];
     }
+    g_app_observers = nil;
+    g_running_queue = nil;
+    g_running_apps = nil;
     g_mru_pids = nil;
 }
