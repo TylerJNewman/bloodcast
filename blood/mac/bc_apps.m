@@ -157,6 +157,13 @@ void bc_apps_track_start(void) {
     }
     g_mru_pids = [NSMutableArray array];
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *w in windows.reverseObjectEnumerator) {
+        if ([w[(__bridge NSString *)kCGWindowLayer] intValue] == 0) {
+            bc_note_active_app([NSRunningApplication runningApplicationWithProcessIdentifier:[w[(__bridge NSString *)kCGWindowOwnerPID] intValue]]);
+        }
+    }
     bc_note_active_app(ws.frontmostApplication);
     g_activate_obs = [ws.notificationCenter
         addObserverForName:NSWorkspaceDidActivateApplicationNotification
@@ -189,6 +196,7 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
                 }
             }
         }
+        NSNumber *current = g_mru_pids.firstObject;
         NSUInteger seen_count = 0;
         for (NSNumber *pid in [g_mru_pids copy]) {
             if (live[pid] != nil) {
@@ -198,14 +206,17 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
             }
         }
         NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
+        if (current != nil && live[current] == nil) {
+            [paths addObject:@"-"];
+        }
         for (NSNumber *pid in order) {
             NSRunningApplication *app = live[pid];
             NSString *path = app.bundleURL.path;
             if (path == nil || ![known containsObject:path]) {
                 path = app.bundleIdentifier != nil ? by_id[app.bundleIdentifier] : nil;
             }
-            if (path != nil) {
-                [paths addObject:path];
+            if (path != nil || [pid isEqual:current]) {
+                [paths addObject:path ?: @"-"];
             }
         }
         NSString *joined = [paths.array componentsJoinedByString:@"\n"];

@@ -88,6 +88,11 @@ pub fn cap_running() -> u32 { 32u32 }
 pub fn max_result_rows() -> u64 { 8u64 }
 pub fn max_inline_files() -> u64 { 3u64 }
 pub fn min_inline_file_query() -> u64 { 3u64 }
+pub fn mode_flag_inline_files() -> u32 { 2u32 }
+
+pub fn shows_inline_files(q: str) -> bool {
+    q.len() >= min_inline_file_query() && !q.starts_with(">") && !is_path_query(q)
+}
 pub fn min_inline_file_score() -> i64 { 300 }
 
 pub fn append_inline_files(mut rows: Vec<UiRow>, files: Vec<UiRow>) {
@@ -331,7 +336,7 @@ priv fn active_query_of(mode: PanelMode) -> str {
 priv fn file_rerender_query(mode: PanelMode) -> Option<str> {
     match mode {
         PanelMode.Visible { query } => {
-            if query.starts_with(">") { .Some(query.clone()) } else { .None }
+            if query.starts_with(">") || shows_inline_files(query) { .Some(query.clone()) } else { .None }
         }
         PanelMode.Hidden { .. } => .None,
     }

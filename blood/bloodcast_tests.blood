@@ -879,3 +879,17 @@ test "inline files keep only strong matches below apps within eight rows" {
     assert rows[6].kind == 0u8
     assert rows[7].name == "invoice.pdf"
 }
+
+test "finished file scans redraw every search that shows files" {
+    let empty_rows = Vec.new<UiRow>()
+    let st = make_launcher_state("/home/u", default_config(), 1u64, 100u64, 1000u64)
+    let _ = step_launcher(mut st, LauncherEvent.Shown { now_ts: 1001u64, cfg_stamp: 100u64 }, empty_rows)
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "invoice" }, empty_rows)
+    let e_files = step_launcher(mut st, LauncherEvent.FilesReady, empty_rows)
+    assert e_files[0] is LauncherEffect.IngestFiles { rerender_query: .Some("invoice") }
+    let e_recent = step_launcher(mut st, LauncherEvent.RecentReady, empty_rows)
+    assert e_recent[0] is LauncherEffect.IngestRecent { rerender_query: .Some("invoice") }
+    let _ = step_launcher(mut st, LauncherEvent.QueryChanged { raw: "in" }, empty_rows)
+    let e_short = step_launcher(mut st, LauncherEvent.RecentReady, empty_rows)
+    assert e_short[0] is LauncherEffect.IngestRecent { rerender_query: .None }
+}

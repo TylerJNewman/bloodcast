@@ -72,6 +72,8 @@ static uint32_t g_ev_count = 0;
 volatile int g_files_ready_flag = 0;
 volatile int g_recent_ready_flag = 0;
 volatile int g_apps_refresh_flag = 0;
+static int g_apps_delivered = 0;
+static int g_files_delivered = 0;
 atomic_int g_should_stop = 0;
 static int g_initialized = 0;
 pid_t g_prev_pid = 0;
@@ -147,19 +149,27 @@ static void bc_wake_app(void) {
     }
 }
 
-static int bc_can_deliver_bg_ready(void) {
+static int bc_can_deliver_recent(void) {
     if (g_panel == nil || !g_panel.isVisible) {
         return 1;
     }
-    return (g_mode_flags & BC_MODE_FILE_SEARCH) != 0u ? 1 : 0;
+    return (g_mode_flags & (BC_MODE_FILE_SEARCH | BC_MODE_INLINE_FILES)) != 0u ? 1 : 0;
+}
+
+static int bc_can_deliver_files(void) {
+    if (g_panel == nil || !g_panel.isVisible || (g_mode_flags & BC_MODE_FILE_SEARCH) != 0u) {
+        return 1;
+    }
+    return (!g_files_delivered && (g_mode_flags & BC_MODE_INLINE_FILES) != 0u) ? 1 : 0;
 }
 
 static int bc_can_deliver_apps_refresh(void) {
-    return (g_panel == nil || !g_panel.isVisible) ? 1 : 0;
+    return (g_panel == nil || !g_panel.isVisible || !g_apps_delivered) ? 1 : 0;
 }
 
 void bc_wake_if_deferred_ready(void) {
-    if ((bc_can_deliver_bg_ready() && (g_files_ready_flag || g_recent_ready_flag)) ||
+    if ((bc_can_deliver_files() && g_files_ready_flag) ||
+        (bc_can_deliver_recent() && g_recent_ready_flag) ||
         (bc_can_deliver_apps_refresh() && g_apps_refresh_flag)) {
         bc_wake_app();
     }
@@ -1781,6 +1791,8 @@ int32_t bc_ui_init(uint32_t open_immediately) {
     g_files_ready_flag = 0;
     g_recent_ready_flag = 0;
     g_apps_refresh_flag = 0;
+    g_apps_delivered = 0;
+    g_files_delivered = 0;
     @autoreleasepool {
         g_result_names = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
         g_result_targets = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
@@ -1839,7 +1851,8 @@ int32_t bc_ui_wait_event(
     while (!atomic_load(&g_should_stop) &&
            g_ev_count == 0 &&
            !g_config_changed_flag &&
-           !(bc_can_deliver_bg_ready() && (g_files_ready_flag || g_recent_ready_flag)) &&
+           !(bc_can_deliver_files() && g_files_ready_flag) &&
+           !(bc_can_deliver_recent() && g_recent_ready_flag) &&
            !(bc_can_deliver_apps_refresh() && g_apps_refresh_flag)) {
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
@@ -1870,18 +1883,20 @@ int32_t bc_ui_wait_event(
             out_ev->kind = BC_EV_CONFIG_CHANGED;
             out_ev->row_index = 0;
             g_config_changed_flag = 0;
-        } else if (bc_can_deliver_bg_ready() && g_recent_ready_flag) {
+        } else if (bc_can_deliver_recent() && g_recent_ready_flag) {
             out_ev->kind = BC_EV_RECENT_READY;
             out_ev->row_index = 0;
             g_recent_ready_flag = 0;
-        } else if (bc_can_deliver_bg_ready() && g_files_ready_flag) {
+        } else if (bc_can_deliver_files() && g_files_ready_flag) {
             out_ev->kind = BC_EV_FILES_READY;
             out_ev->row_index = 0;
             g_files_ready_flag = 0;
+            g_files_delivered = 1;
         } else {
             out_ev->kind = BC_EV_REFRESH;
             out_ev->row_index = 1;
             g_apps_refresh_flag = 0;
+            g_apps_delivered = 1;
         }
         if (query_buf != NULL && query_cap > 0) {
             const char *utf8 = [g_current_query UTF8String] ?: "";

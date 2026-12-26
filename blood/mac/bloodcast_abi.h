@@ -43,6 +43,7 @@ enum {
 
 enum {
     BC_MODE_FILE_SEARCH = 1u << 0,
+    BC_MODE_INLINE_FILES = 1u << 1,
 };
 
 typedef struct {

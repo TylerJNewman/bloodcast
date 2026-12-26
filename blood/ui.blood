@@ -179,7 +179,7 @@ priv fn render_ui_query(
 ) needs { std.sys.Fs, MacUI } {
     let norm_q = if qh.is_empty() { "" } else { normalize_history_query(qstr) }
     let fetch_limit: u64 = if norm_q.is_empty() { 8u64 } else { 24u64 }
-    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else { 0u32 }
+    let mode_flags: u32 = if qstr.starts_with(">") { mode_flag_file_search() } else if shows_inline_files(qstr) { mode_flag_inline_files() } else { 0u32 }
     if qstr.starts_with(">") {
         query_file_index(fi, recent_fi, boosts, qstr, fetch_limit, mut m, mut rows)
         if !norm_q.is_empty() {
@@ -201,7 +201,7 @@ priv fn render_ui_query(
             apply_query_history_to_rows(index, true, qh, norm_q, cur_ts, 8u64, mut rows)
         }
         let files = Vec.with_capacity<UiRow>(8)
-        if qstr.len() >= min_inline_file_query() {
+        if shows_inline_files(qstr) {
             query_file_index(fi, recent_fi, boosts, qstr, 8u64, mut m, mut files)
         }
         append_inline_files(mut rows, files)
@@ -381,7 +381,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
         if ev.kind == 3u32 {
             app_names = read_app_names(mut apps_buf)
         }
-        if ev.kind == 4u32 {
+        if ev.kind == 3u32 || ev.kind == 4u32 {
             recent_apps = read_recent_apps(mut apps_buf)
         }
 
