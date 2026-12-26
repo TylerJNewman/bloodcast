@@ -260,7 +260,8 @@ pub fn help_rows(mut rows: Vec<UiRow>) {
 pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
     let caps = row_caps_of(row.kind, row.target)
     rows.clear()
-    rows.push(text_row(if row.kind == 1u8 { "Run" } else { "Open" }, "act:open"))
+    let first = if (caps & cap_dismiss_on_activate()) != 0u32 { "act:open" } else { "act:stay" }
+    rows.push(text_row(if row.kind == 1u8 { "Run" } else { "Open" }, first))
     if row.kind == 3u8 {
         rows.push(text_row("Look Inside", "act:browse"))
     }
@@ -303,7 +304,7 @@ priv fn act_icon_of(target: str) -> u32 {
 pub fn row_caps_of(kind: u8, target: str) -> u32 {
     let caps: u32 = 0u32
     if kind == 1u8 && target.starts_with("act:") {
-        let stay = if target == "act:browse" { 0u32 } else { cap_dismiss_on_activate() }
+        let stay = if target == "act:browse" || target == "act:stay" { 0u32 } else { cap_dismiss_on_activate() }
         return stay | cap_revealable() | cap_copyable() | cap_quicklookable() | (act_icon_of(target) << 8u32)
     }
     if row_action_of(kind, target) is .Some(act) {

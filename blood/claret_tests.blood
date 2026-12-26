@@ -958,6 +958,10 @@ test "Cmd+K lists actions for a row, runs them on that row, and Esc returns to t
     let acts = Vec.new<UiRow>()
     action_rows(rows[0], mut acts)
     assert acts.len() == 4u64
+    assert (row_caps_of(1u8, acts[0].target) & cap_dismiss_on_activate()) != 0u32
+    let sticky = Vec.new<UiRow>()
+    action_rows(UiRow { kind: 1u8, name: "Search Files", target: "search files", id: "cmd:Search Files", score: 1, entry_idx: 0u64 }, mut sticky)
+    assert (row_caps_of(1u8, sticky[0].target) & cap_dismiss_on_activate()) == 0u32
     let back = step_launcher(mut st, LauncherEvent.Back, acts)
     assert back[0] is LauncherEffect.SyncQuery { query: "a.txt", select_all: false }
 

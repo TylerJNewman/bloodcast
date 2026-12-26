@@ -199,7 +199,7 @@ static void bc_run_file_walk(const char *home) {
     int n_root_fds = 0;
     struct { dev_t dev; ino_t ino; } root_ids[64];
     int n_root_ids = 0;
-    const uint32_t MAX_ENTRIES = 300000;
+    const uint32_t MAX_ENTRIES = 200000;
 
     size_t home_len_s = strlen(home);
     while (home_len_s > 1 && home[home_len_s - 1] == '/') {
