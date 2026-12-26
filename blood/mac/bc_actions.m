@@ -1,7 +1,154 @@
 #import "mac/bc_internal.h"
+#import <Quartz/Quartz.h>
 
-static dispatch_queue_t g_ql_queue = nil;
-static NSTask *g_ql_task = nil;
+@interface BloodCastQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
+@property (nonatomic, strong) NSURL *url;
+@end
+
+static BloodCastQuickLookController *g_ql_controller = nil;
+static id g_ql_close_obs = nil;
+static id g_ql_key_monitor = nil;
+static uint64_t g_ql_open_gen = 0;
+static uint64_t g_ql_shown_ns = 0;
+
+static void bc_ql_stop_key_monitor(void) {
+    if (g_ql_key_monitor != nil) {
+        [NSEvent removeMonitor:g_ql_key_monitor];
+        g_ql_key_monitor = nil;
+    }
+}
+
+static void bc_ql_dismiss_panel(void) {
+    g_ql_open_gen++;
+    bc_ql_stop_key_monitor();
+    if ([QLPreviewPanel sharedPreviewPanelExists]) {
+        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+        if (ql.isVisible) {
+            [ql orderOut:nil];
+        }
+    }
+    bc_hide_app_if_panel_hidden();
+}
+
+static void bc_ql_start_key_monitor(void) {
+    if (g_ql_key_monitor != nil) {
+        return;
+    }
+    g_ql_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *ev) {
+        if ([QLPreviewPanel sharedPreviewPanelExists]) {
+            QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+            if (panel.isVisible && ev.window == panel) {
+                unsigned short kc = ev.keyCode;
+                NSEventModifierFlags mods = ev.modifierFlags & (
+                    NSEventModifierFlagCommand |
+                    NSEventModifierFlagShift |
+                    NSEventModifierFlagControl |
+                    NSEventModifierFlagOption
+                );
+                if (kc == 49 || kc == 53) {
+                    bc_ql_dismiss_panel();
+                    return nil;
+                }
+                if (mods == NSEventModifierFlagCommand && ev.charactersIgnoringModifiers.length == 1) {
+                    unichar ch = [ev.charactersIgnoringModifiers characterAtIndex:0];
+                    if (ch == 'w' || ch == 'W' || ch == 'y' || ch == 'Y') {
+                        bc_ql_dismiss_panel();
+                        return nil;
+                    }
+                }
+            }
+        }
+        return ev;
+    }];
+}
+
+@implementation BloodCastQuickLookController
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
+    (void)panel;
+    return self.url != nil ? 1 : 0;
+}
+
+- (id<QLPreviewItem>)previewPanel:(QLPreviewPanel *)panel previewItemAtIndex:(NSInteger)index {
+    (void)panel;
+    (void)index;
+    return self.url;
+}
+
+- (BOOL)previewPanel:(QLPreviewPanel *)panel handleEvent:(NSEvent *)event {
+    (void)panel;
+    if (event.type == NSEventTypeKeyDown) {
+        unsigned short kc = event.keyCode;
+        NSEventModifierFlags mods = event.modifierFlags & (
+            NSEventModifierFlagCommand |
+            NSEventModifierFlagShift |
+            NSEventModifierFlagControl |
+            NSEventModifierFlagOption
+        );
+        if (kc == 49 || kc == 53) {
+            bc_ql_dismiss_panel();
+            return YES;
+        }
+        if (mods == NSEventModifierFlagCommand && event.charactersIgnoringModifiers.length == 1) {
+            unichar ch = [event.charactersIgnoringModifiers characterAtIndex:0];
+            if (ch == 'w' || ch == 'W' || ch == 'y' || ch == 'Y') {
+                bc_ql_dismiss_panel();
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+@end
+
+BOOL bc_ql_accepts_panel(id panel) {
+    (void)panel;
+    return g_ql_controller != nil && g_ql_controller.url != nil;
+}
+
+void bc_ql_begin_panel(id panel) {
+    if ([panel isKindOfClass:[QLPreviewPanel class]] && g_ql_controller != nil) {
+        QLPreviewPanel *ql = (QLPreviewPanel *)panel;
+        ql.dataSource = g_ql_controller;
+        ql.delegate = g_ql_controller;
+    }
+}
+
+void bc_ql_end_panel(id panel) {
+    (void)panel;
+    bc_ql_stop_key_monitor();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        bc_hide_app_if_panel_hidden();
+    });
+}
+
+void bc_ql_close_if_visible(void) {
+    g_ql_open_gen++;
+    bc_ql_stop_key_monitor();
+    if ([QLPreviewPanel sharedPreviewPanelExists]) {
+        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+        if (ql.isVisible) {
+            [ql orderOut:nil];
+        }
+    }
+}
+
+void bc_ql_handle_resign_active(void) {
+    if (![QLPreviewPanel sharedPreviewPanelExists]) {
+        return;
+    }
+    QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+    if (!ql.isVisible) {
+        return;
+    }
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now_ns > g_ql_shown_ns && (now_ns - g_ql_shown_ns) > 300ULL * NSEC_PER_MSEC) {
+        g_ql_open_gen++;
+        bc_ql_stop_key_monitor();
+        [ql orderOut:nil];
+    }
+}
 
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     if (path_ptr == NULL || path_len == 0) {
@@ -244,37 +391,57 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        if (g_ql_queue == nil) {
-            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
-            g_ql_queue = dispatch_queue_create("com.bloodcast.quicklook", attr);
-        }
         g_launch_gen++;
-        dispatch_async(g_ql_queue, ^{
+        uint64_t my_gen = ++g_ql_open_gen;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
-                if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
-                    return;
-                }
-                if (g_ql_task != nil && g_ql_task.isRunning) {
-                    [g_ql_task terminate];
-                }
-                g_ql_task = nil;
-                NSTask *task = [[NSTask alloc] init];
-                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/qlmanage"];
-                task.arguments = @[@"-p", path];
-                NSFileHandle *devNull = [NSFileHandle fileHandleWithNullDevice];
-                task.standardOutput = devNull;
-                task.standardError = devNull;
-                NSError *err = nil;
-                if ([task launchAndReturnError:&err]) {
-                    g_ql_task = task;
-                } else {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
-                }
+                BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    @autoreleasepool {
+                        if (atomic_load(&g_should_stop) || my_gen != g_ql_open_gen) {
+                            return;
+                        }
+                        if (!exists) {
+                            bc_hide_app_if_panel_hidden();
+                            return;
+                        }
+                        if (g_ql_controller == nil) {
+                            g_ql_controller = [[BloodCastQuickLookController alloc] init];
+                        }
+                        g_ql_controller.url = [NSURL fileURLWithPath:path];
+                        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+                        if (ql == nil) {
+                            bc_hide_app_if_panel_hidden();
+                            return;
+                        }
+                        if (g_ql_close_obs == nil) {
+                            g_ql_close_obs = [[NSNotificationCenter defaultCenter]
+                                addObserverForName:NSWindowWillCloseNotification
+                                            object:ql
+                                             queue:[NSOperationQueue mainQueue]
+                                        usingBlock:^(NSNotification *note) {
+                                (void)note;
+                                bc_ql_stop_key_monitor();
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    bc_hide_app_if_panel_hidden();
+                                });
+                            }];
+                        }
+                        ql.hidesOnDeactivate = NO;
+                        ql.dataSource = g_ql_controller;
+                        ql.delegate = g_ql_controller;
+                        [ql updateController];
+                        [ql reloadData];
+                        bc_ql_start_key_monitor();
+                        g_ql_shown_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+                        [ql makeKeyAndOrderFront:nil];
+                        bc_wake_if_deferred_ready();
+                    }
+                });
             }
         });
     }
@@ -546,15 +713,22 @@ int32_t bc_ui_run_window_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
 }
 
 void bc_actions_shutdown(void) {
-    if (g_ql_queue != nil) {
-        dispatch_sync(g_ql_queue, ^{
-            if (g_ql_task != nil && g_ql_task.isRunning) {
-                [g_ql_task terminate];
-            }
-            g_ql_task = nil;
-        });
-    } else if (g_ql_task != nil && g_ql_task.isRunning) {
-        [g_ql_task terminate];
-        g_ql_task = nil;
+    g_ql_open_gen++;
+    bc_ql_stop_key_monitor();
+    if (g_ql_close_obs != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_ql_close_obs];
+        g_ql_close_obs = nil;
+    }
+    if ([QLPreviewPanel sharedPreviewPanelExists]) {
+        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+        if (ql.isVisible) {
+            [ql orderOut:nil];
+        }
+        ql.dataSource = nil;
+        ql.delegate = nil;
+    }
+    if (g_ql_controller != nil) {
+        g_ql_controller.url = nil;
+        g_ql_controller = nil;
     }
 }

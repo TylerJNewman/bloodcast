@@ -23,7 +23,7 @@ cd "$ROOT_DIR/blood"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   clang -shared -O2 -std=c23 -fobjc-arc -Wall -Wextra \
     -I"$ROOT_DIR/blood" \
-    -framework AppKit -framework ApplicationServices -framework Carbon -framework Foundation -framework QuartzCore \
+    -framework AppKit -framework ApplicationServices -framework Carbon -framework Foundation -framework Quartz -framework QuartzCore \
     -install_name "@executable_path/libbloodcast_ui.dylib" \
     "$ROOT_DIR/blood/mac/bc_panel.m" \
     "$ROOT_DIR/blood/mac/bc_actions.m" \

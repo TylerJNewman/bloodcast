@@ -53,6 +53,11 @@ int bc_write_file_atomic(
 );
 
 void bc_actions_shutdown(void);
+BOOL bc_ql_accepts_panel(id panel);
+void bc_ql_begin_panel(id panel);
+void bc_ql_end_panel(id panel);
+void bc_ql_close_if_visible(void);
+void bc_ql_handle_resign_active(void);
 void bc_walker_shutdown(void);
 void bc_frecency_shutdown(void);
 

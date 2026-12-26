@@ -84,6 +84,7 @@ static dispatch_source_t g_sigint_src = nil;
 
 static NSString *g_current_query = @"";
 static NSString *g_hotkey_label = @"";
+static NSUndoManager *g_undo_manager = nil;
 static NSMutableDictionary<NSString *, NSImage *> *g_icon_cache = nil;
 static NSStatusItem *g_status_item = nil;
 static NSMenuItem *g_open_menu_item = nil;
@@ -797,10 +798,105 @@ static void bc_capture_prev_app(void) {
     }
 }
 
+static NSText *bc_focus_search_editor(NSString *text, BOOL update_text, BOOL select_all, BOOL clear_undo) {
+    if (g_panel == nil || g_search_field == nil) {
+        return nil;
+    }
+    NSString *q = text ?: @"";
+    if (!g_panel.isVisible) {
+        if (update_text) {
+            g_search_field.stringValue = q;
+        }
+        return nil;
+    }
+    if (g_search_field.currentEditor == nil) {
+        if (update_text) {
+            g_search_field.stringValue = q;
+        }
+        [g_panel makeFirstResponder:g_search_field];
+    } else {
+        if (g_panel.firstResponder != g_search_field.currentEditor) {
+            [g_panel makeFirstResponder:g_search_field];
+        }
+        if (update_text && g_search_field.currentEditor != nil) {
+            g_search_field.currentEditor.string = q;
+        }
+    }
+    NSText *editor = g_search_field.currentEditor;
+    if (editor == nil) {
+        [g_panel makeFirstResponder:g_search_field];
+        editor = g_search_field.currentEditor;
+    }
+    if (editor != nil) {
+        if (update_text && ![editor.string isEqualToString:q]) {
+            editor.string = q;
+        }
+        if ([editor isKindOfClass:[NSTextView class]]) {
+            NSTextView *tv = (NSTextView *)editor;
+            bc_ensure_theme();
+            [tv setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
+            tv.allowsUndo = YES;
+            if (clear_undo && g_undo_manager != nil) {
+                [g_undo_manager removeAllActions];
+            }
+        }
+        if (select_all && editor.string.length > 0) {
+            [editor selectAll:nil];
+        } else {
+            editor.selectedRange = NSMakeRange(editor.string.length, 0);
+        }
+    }
+    return editor;
+}
+
+static BOOL bc_has_query_text(void) {
+    if (g_current_query.length > 0) {
+        return YES;
+    }
+    if (g_search_field == nil) {
+        return NO;
+    }
+    NSText *ed = g_search_field.currentEditor;
+    if (ed != nil && ed.string.length > 0) {
+        return YES;
+    }
+    return g_search_field.stringValue.length > 0;
+}
+
+static void bc_clear_search_field(void) {
+    g_current_query = @"";
+    g_selected = 0;
+    if (g_search_field != nil && g_panel != nil && g_panel.isVisible) {
+        NSText *ed = bc_focus_search_editor(nil, NO, NO, NO);
+        if ([ed isKindOfClass:[NSTextView class]]) {
+            NSTextView *tv = (NSTextView *)ed;
+            NSRange all = NSMakeRange(0, tv.string.length);
+            if (all.length > 0) {
+                if ([tv shouldChangeTextInRange:all replacementString:@""]) {
+                    [tv replaceCharactersInRange:all withString:@""];
+                    [tv didChangeText];
+                } else {
+                    tv.string = @"";
+                }
+            }
+            tv.selectedRange = NSMakeRange(0, 0);
+        } else if (ed != nil) {
+            ed.string = @"";
+            ed.selectedRange = NSMakeRange(0, 0);
+        } else {
+            g_search_field.stringValue = @"";
+        }
+    } else if (g_search_field != nil) {
+        g_search_field.stringValue = @"";
+    }
+    bc_emit_event(BC_EV_QUERY, 0);
+}
+
 static void bc_request_show_panel(void) {
     if (g_panel == nil) {
         return;
     }
+    bc_ql_close_if_visible();
     bc_capture_prev_app();
     bc_emit_event(BC_EV_SHOW, 0);
 }
@@ -812,17 +908,7 @@ void bc_ui_present_panel(void) {
     @autoreleasepool {
         bc_position_panel_for_height(g_panel.frame.size.height);
         [g_panel makeKeyAndOrderFront:nil];
-        [g_panel makeFirstResponder:g_search_field];
-        NSText *editor = [g_panel fieldEditor:YES forObject:g_search_field];
-        if ([editor isKindOfClass:[NSTextView class]]) {
-            bc_ensure_theme();
-            [(NSTextView *)editor setInsertionPointColor:bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0)];
-            if (g_pending_select_all && g_search_field.stringValue.length > 0) {
-                [editor selectAll:nil];
-            } else {
-                editor.selectedRange = NSMakeRange(g_search_field.stringValue.length, 0);
-            }
-        }
+        bc_focus_search_editor(nil, NO, g_pending_select_all != 0, YES);
         g_pending_select_all = 0;
         [g_panel displayIfNeeded];
         [CATransaction flush];
@@ -864,11 +950,8 @@ static void bc_toggle_panel(void) {
         return;
     }
     if (kc == 53) {
-        if (g_search_field != nil && g_search_field.stringValue.length > 0) {
-            g_search_field.stringValue = @"";
-            g_current_query = @"";
-            g_selected = 0;
-            bc_emit_event(BC_EV_QUERY, 0);
+        if (bc_has_query_text()) {
+            bc_clear_search_field();
         } else {
             bc_dismiss_panel_visual(BC_DISMISS_ESCAPE, 1);
         }
@@ -894,14 +977,21 @@ static void bc_toggle_panel(void) {
         }
         return;
     }
-    if (g_search_field != nil) {
-        [self makeFirstResponder:g_search_field];
+    NSText *ed = bc_focus_search_editor(nil, NO, NO, NO);
+    if (ed != nil) {
+        [ed keyDown:event];
+        return;
     }
     [super keyDown:event];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    NSEventModifierFlags mods = event.modifierFlags & (
+        NSEventModifierFlagCommand |
+        NSEventModifierFlagShift |
+        NSEventModifierFlagControl |
+        NSEventModifierFlagOption
+    );
     NSString *chars = event.charactersIgnoringModifiers;
     if (mods == NSEventModifierFlagCommand && (event.keyCode == 36 || event.keyCode == 76)) {
         if (g_result_count > 0 && g_selected >= 0 && (uint32_t)g_selected < g_result_count) {
@@ -1014,10 +1104,35 @@ static void bc_toggle_panel(void) {
 
 @end
 
-@interface BloodCastDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
+@interface BloodCastDelegate : NSResponder <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
 @end
 
 @implementation BloodCastDelegate
+
+- (BOOL)acceptsPreviewPanelControl:(id)panel {
+    return bc_ql_accepts_panel(panel);
+}
+
+- (void)beginPreviewPanelControl:(id)panel {
+    bc_ql_begin_panel(panel);
+}
+
+- (void)endPreviewPanelControl:(id)panel {
+    bc_ql_end_panel(panel);
+}
+
+- (void)applicationDidResignActive:(NSNotification *)notification {
+    (void)notification;
+    bc_ql_handle_resign_active();
+}
+
+- (NSUndoManager *)windowWillReturnUndoManager:(NSWindow *)window {
+    (void)window;
+    if (g_undo_manager == nil) {
+        g_undo_manager = [[NSUndoManager alloc] init];
+    }
+    return g_undo_manager;
+}
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     (void)notification;
@@ -1074,11 +1189,8 @@ static void bc_toggle_panel(void) {
         return YES;
     }
     if (commandSelector == @selector(cancelOperation:)) {
-        if (g_search_field.stringValue.length > 0) {
-            g_search_field.stringValue = @"";
-            g_current_query = @"";
-            g_selected = 0;
-            bc_emit_event(BC_EV_QUERY, 0);
+        if (bc_has_query_text()) {
+            bc_clear_search_field();
         } else {
             bc_dismiss_panel_visual(BC_DISMISS_ESCAPE, 1);
         }
@@ -1856,18 +1968,11 @@ void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len, uint32_t select
         g_selected = 0;
         g_pending_select_all = (select_all != 0u) ? 1 : 0;
         if (g_search_field != nil) {
-            g_search_field.stringValue = q;
             if (g_panel != nil && g_panel.isVisible) {
-                NSText *editor = g_search_field.currentEditor ?: [g_panel fieldEditor:YES forObject:g_search_field];
-                if (editor != nil) {
-                    editor.string = q;
-                    if (select_all != 0u && q.length > 0) {
-                        [editor selectAll:nil];
-                    } else {
-                        editor.selectedRange = NSMakeRange(q.length, 0);
-                    }
-                }
+                bc_focus_search_editor(q, YES, select_all != 0u, NO);
                 g_pending_select_all = 0;
+            } else {
+                g_search_field.stringValue = q;
             }
         }
         bc_wake_if_deferred_ready();
