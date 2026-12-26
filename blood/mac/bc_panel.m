@@ -856,6 +856,7 @@ static CGFloat bc_label_width(NSTextField *label) {
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
     self.titleLabel.font = [NSFont systemFontOfSize:14.0 weight:selected ? NSFontWeightMedium : NSFontWeightRegular];
+    self.titleLabel.lineBreakMode = hasPath ? NSLineBreakByTruncatingMiddle : NSLineBreakByTruncatingTail;
     CGFloat detailW = !hasPath && self.pathLabel.stringValue.length > 0 ? bc_label_width(self.pathLabel) : 0.0;
     self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.runningDot.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
@@ -875,8 +876,10 @@ static CGFloat bc_label_width(NSTextField *label) {
     CGFloat titleW = right - textX;
     self.pathLabel.hidden = !hasPath && detailW == 0.0;
     if (hasPath) {
-        titleW = MIN(floor(titleW * 0.52), bc_label_width(self.titleLabel));
-        detailW = right - textX - titleW - 8.0;
+        CGFloat room = titleW - 12.0;
+        detailW = MIN(bc_label_width(self.pathLabel), floor(room * 0.4));
+        titleW = MIN(bc_label_width(self.titleLabel), room - detailW);
+        detailW = room - titleW;
     } else if (detailW > 0.0) {
         titleW -= detailW + 8.0;
     }
@@ -1937,6 +1940,8 @@ static void bc_build_panel(void) {
     g_search_field.drawsBackground = NO;
     g_search_field.focusRingType = NSFocusRingTypeNone;
     g_search_field.font = bc_search_font();
+    g_search_field.cell.wraps = NO;
+    g_search_field.cell.scrollable = YES;
     g_search_field.delegate = g_delegate;
     [vev addSubview:g_search_field];
 
