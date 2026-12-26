@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 enum {
-    BC_UI_ABI_VERSION = 6,
+    BC_UI_ABI_VERSION = 7,
 };
 
 enum {
@@ -38,6 +38,7 @@ enum {
     BC_CAP_COPYABLE = 1u << 2,
     BC_CAP_QUICKLOOKABLE = 1u << 3,
     BC_CAP_TABBABLE = 1u << 4,
+    BC_CAP_RUNNING = 1u << 5,
 };
 
 enum {
@@ -123,6 +124,8 @@ typedef struct {
         const uint8_t *frec_ptr,
         size_t frec_len
     );
+    uint64_t (*app_names_copy)(uint8_t *buf_ptr, size_t buf_cap);
+    uint64_t (*running_apps_copy)(uint8_t *buf_ptr, size_t buf_cap);
     void (*shutdown)(void);
 } bc_ui_api_t;
 
@@ -202,6 +205,8 @@ void bc_ui_apps_check_start(
     const uint8_t *frec_ptr,
     size_t frec_len
 );
+uint64_t bc_ui_app_names_copy(uint8_t *buf_ptr, size_t buf_cap);
+uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap);
 void bc_ui_shutdown(void);
 
 #endif

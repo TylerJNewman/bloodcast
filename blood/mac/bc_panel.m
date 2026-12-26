@@ -574,6 +574,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
 @property (nonatomic, strong) NSTextField *titleLabel;
 @property (nonatomic, strong) NSTextField *pathLabel;
 @property (nonatomic, strong) NSTextField *returnHint;
+@property (nonatomic, strong) NSView *runningDot;
 @end
 
 @implementation BloodCastRowView
@@ -607,6 +608,12 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
         self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 8, 26, 26)];
         self.iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
         [self addSubview:self.iconView];
+
+        self.runningDot = [[NSView alloc] initWithFrame:NSMakeRect(27, 2, 4, 4)];
+        self.runningDot.wantsLayer = YES;
+        self.runningDot.layer.cornerRadius = 2.0;
+        self.runningDot.hidden = YES;
+        [self addSubview:self.runningDot];
 
         self.titleLabel = [NSTextField labelWithString:@""];
         self.titleLabel.frame = NSMakeRect(52, 12, 520, 20);
@@ -652,6 +659,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     BOOL isCmd = (kind == 1);
     BOOL hasPath = (kind == 2 || kind == 3);
     self.accentBar.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
+    self.runningDot.layer.backgroundColor = bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0).CGColor;
     self.iconBg.layer.backgroundColor = bc_rgba(g_theme.cmd_bg_r, g_theme.cmd_bg_g, g_theme.cmd_bg_b, g_theme.cmd_bg_a).CGColor;
     self.returnHint.textColor = bc_rgba(g_theme.hint_r, g_theme.hint_g, g_theme.hint_b, g_theme.hint_a);
     self.returnHint.frame = NSMakeRect(rowW - 36.0, 13, 24, 16);
@@ -1799,6 +1807,7 @@ int32_t bc_ui_init(uint32_t open_immediately) {
             return (int32_t)st;
         }
 
+        bc_apps_track_start();
         bc_setup_status_bar();
         bc_register_configured_hotkey(1);
 
@@ -1934,6 +1943,7 @@ void bc_ui_render_results(uint32_t mode_flags) {
             if (![rv.titleLabel.stringValue isEqualToString:nm]) {
                 rv.titleLabel.stringValue = nm;
             }
+            rv.runningDot.hidden = (g_result_caps[i] & BC_CAP_RUNNING) == 0;
             NSImage *icon = bc_icon_for_result(g_result_kinds[i], g_result_caps[i], g_result_targets[i]);
             if (rv.iconView.image != icon) {
                 rv.iconView.image = icon;
@@ -1983,6 +1993,7 @@ void bc_ui_shutdown(void) {
     atomic_store(&g_should_stop, 1);
     bc_stop_outside_click_watch();
     bc_actions_shutdown();
+    bc_apps_shutdown();
     if (g_hotkey_ref != NULL) {
         UnregisterEventHotKey(g_hotkey_ref);
         g_hotkey_ref = NULL;
@@ -2060,6 +2071,8 @@ static const bc_ui_api_t G_UI_API = {
     .frecency_pending = bc_ui_frecency_pending,
     .persist_errors = bc_ui_persist_errors,
     .apps_check_start = bc_ui_apps_check_start,
+    .app_names_copy = bc_ui_app_names_copy,
+    .running_apps_copy = bc_ui_running_apps_copy,
     .shutdown = bc_ui_shutdown,
 };
 

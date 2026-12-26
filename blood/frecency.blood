@@ -543,7 +543,7 @@ pub fn apply_query_history_to_rows(
                         if eid == target_id {
                             rows.push(UiRow {
                                 kind: e.kind,
-                                name: std.text.from_utf8_lossy(entry_name_slice(index, e)),
+                                name: std.text.from_utf8_lossy(entry_label_slice(index, e)),
                                 target: std.text.from_utf8_lossy(entry_target_slice(index, e)),
                                 id: eid,
                                 score: 600 + qb + e.frecency_boost,

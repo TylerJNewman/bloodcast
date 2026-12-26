@@ -59,6 +59,8 @@ extern service MacUI {
     ) = "bc_ui_record_usage_async";
     fn frecency_pending() -> u32 = "bc_ui_frecency_pending";
     fn apps_check_start(home: [u8], frec_path: [u8]) = "bc_ui_apps_check_start";
+    fn app_names_copy(mut buf: [u8]) -> u64 = "bc_ui_app_names_copy";
+    fn running_apps_copy(mut buf: [u8]) -> u64 = "bc_ui_running_apps_copy";
     fn shutdown() = "bc_ui_shutdown";
 }
 
@@ -83,12 +85,12 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
     )
 }
 
-priv fn push_ui_rows(rows: Vec<UiRow>, mode_flags: u32) needs { MacUI } {
+priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
     let i: u64 = 0u64
     while i < rows.len() {
         let r = rows[i]
-        let caps = row_caps_of(r.kind, r.target)
+        let caps = row_caps_of(r.kind, r.target) | (if row_is_running(r, recent_apps) { cap_running() } else { 0u32 })
         MacUI.push_result(r.kind, caps, r.name, r.target, r.score)
         i += 1
     }
@@ -98,23 +100,66 @@ priv fn push_ui_rows(rows: Vec<UiRow>, mode_flags: u32) needs { MacUI } {
 priv fn populate_rows_from_hits(index: Index, top: Vec<Hit>, mut rows: Vec<UiRow>) {
     rows.clear()
     rows.reserve(top.len())
+    let seen = Set.new<str>()
     let i: u64 = 0u64
     while i < top.len() {
         let h = top[i]
         let e = index.entries[h.idx]
-        let name_s = std.text.from_utf8_lossy(entry_name_slice(index, e))
+        let name_s = std.text.from_utf8_lossy(entry_label_slice(index, e))
         let target_s = std.text.from_utf8_lossy(entry_target_slice(index, e))
         let id_s = make_entry_id_str(index, e)
-        rows.push(UiRow {
-            kind: e.kind,
-            name: name_s,
-            target: target_s,
-            id: id_s,
-            score: h.score,
-            entry_idx: h.idx,
-        })
+        if seen.insert(id_s.clone()) {
+            rows.push(UiRow {
+                kind: e.kind,
+                name: name_s,
+                target: target_s,
+                id: id_s,
+                score: h.score,
+                entry_idx: h.idx,
+            })
+        }
         i += 1
     }
+}
+
+pub fn put_previous_app_first(index: Index, recent_apps: Vec<str>, mut rows: Vec<UiRow>) {
+    let r: u64 = 1u64
+    while r < recent_apps.len() {
+        let i: u64 = 0u64
+        while i < index.entries.len() {
+            let e = index.entries[i]
+            if e.kind == 0u8 && !is_alias_entry(e) && bytes_eq(entry_target_slice(index, e), recent_apps[r]) {
+                put_row_first(mut rows, UiRow {
+                    kind: e.kind,
+                    name: std.text.from_utf8_lossy(entry_label_slice(index, e)),
+                    target: recent_apps[r].clone(),
+                    id: make_entry_id_str(index, e),
+                    score: e.frecency_boost,
+                    entry_idx: i,
+                })
+                return
+            }
+            i += 1u64
+        }
+        r += 1u64
+    }
+}
+
+priv fn read_app_names(mut buf: Vec<u8>) -> Map<str, Vec<str>> needs { MacUI } {
+    let got = MacUI.app_names_copy(mut buf.view_of_mut())
+    parse_app_names(std.text.from_utf8_lossy(buf.view_of()[0u64..got]))
+}
+
+priv fn read_recent_apps(mut buf: Vec<u8>) -> Vec<str> needs { MacUI } {
+    let got = MacUI.running_apps_copy(mut buf.view_of_mut())
+    let lines = std.text.from_utf8_lossy(buf.view_of()[0u64..got]).lines()
+    let out = Vec.with_capacity<str>(lines.len())
+    let i: u64 = 0u64
+    while i < lines.len() {
+        out.push(lines[i].clone())
+        i += 1u64
+    }
+    out
 }
 
 priv fn render_ui_query(
@@ -124,6 +169,7 @@ priv fn render_ui_query(
     recent_fi: FileIndex,
     boosts: BoostLookup,
     qh: Vec<QueryHistEntry>,
+    recent_apps: Vec<str>,
     cur_ts: u64,
     qstr: str,
     mut m: fuzzy.Matcher,
@@ -147,14 +193,20 @@ priv fn render_ui_query(
     } else if qstr.is_empty() {
         top_default_entries(index, 8u64, mut top)
         populate_rows_from_hits(index, top, mut rows)
+        put_previous_app_first(index, recent_apps, mut rows)
     } else {
-        query_index(index, qstr, fetch_limit, 4u8, mut m, mut scratch, mut top)
+        query_index(index, qstr, 24u64, 4u8, mut m, mut scratch, mut top)
         populate_rows_from_hits(index, top, mut rows)
         if !norm_q.is_empty() {
             apply_query_history_to_rows(index, true, qh, norm_q, cur_ts, 8u64, mut rows)
         }
+        let files = Vec.with_capacity<UiRow>(8)
+        if qstr.len() >= min_inline_file_query() {
+            query_file_index(fi, recent_fi, boosts, qstr, 8u64, mut m, mut files)
+        }
+        append_inline_files(mut rows, files)
     }
-    push_ui_rows(rows, mode_flags)
+    push_ui_rows(rows, recent_apps, mode_flags)
 }
 
 priv fn ingest_file_snapshot() -> Option<FileIndex> needs { MacUI } {
@@ -207,7 +259,15 @@ priv fn apply_frecency_in_memory(
     boosts.map.insert(act_id.clone(), new_boost)
     let _ = boosts.hashes.insert(fnv1a_str(act_id))
     if eidx < index.entries.len() {
-        index.entries[eidx].frecency_boost = new_boost
+        let acted = index.entries[eidx]
+        let i: u64 = 0u64
+        while i < index.entries.len() {
+            let e = index.entries[i]
+            if i == eidx || (acted.kind == 0u8 && e.kind == 0u8 && bytes_eq(entry_target_slice(index, e), entry_target_slice(index, acted))) {
+                index.entries[i].frecency_boost = new_boost
+            }
+            i += 1u64
+        }
     }
 }
 
@@ -265,7 +325,10 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     apply_ui_config(cfg, walk_sig)
 
     let boosts = make_boost_lookup(frec_table, now_ts)
-    let index = load_live_index(home, cfg, boosts)
+    let app_names = Map.new<str, Vec<str>>()
+    let recent_apps = Vec.new<str>()
+    let apps_buf = Vec.filled<u8>(524288u64, 0u8)
+    let index = load_live_index(home, cfg, boosts, app_names)
     let cache_path = default_files_cache_path(home)
     let file_index = load_file_index_cache_for(cache_path, walk_sig)
     let recent_index = empty_file_index()
@@ -292,7 +355,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
     let rows = Vec.with_capacity<UiRow>(24)
     let qbuf = Vec.filled<u8>(512u64, 0u8)
 
-    render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, "", mut m, mut scratch, mut top, mut rows)
+    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, "", mut m, mut scratch, mut top, mut rows)
 
     let running = true
     while running {
@@ -315,6 +378,13 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
             MacUI.watch_config(config_dir)
         }
 
+        if ev.kind == 3u32 {
+            app_names = read_app_names(mut apps_buf)
+        }
+        if ev.kind == 4u32 {
+            recent_apps = read_recent_apps(mut apps_buf)
+        }
+
         let lev = decode_ui_event(ev, qstr, ev_ts, ev_stamp)
         let effects = step_launcher(mut state, lev, rows)
         let ei: u64 = 0u64
@@ -327,7 +397,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     MacUI.set_query(query, if select_all { 1u32 } else { 0u32 })
                 }
                 LauncherEffect.RenderQuery { query } => {
-                    render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, query, mut m, mut scratch, mut top, mut rows)
+                    render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, query, mut m, mut scratch, mut top, mut rows)
                 }
                 LauncherEffect.PresentPanel => {
                     MacUI.present_panel()
@@ -348,7 +418,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     if !config_dir.is_empty() {
                         MacUI.watch_config(config_dir)
                     }
-                    index = load_live_index(home, state.cfg, boosts)
+                    index = load_live_index(home, state.cfg, boosts, app_names)
                     let walk_changed = new_walk_sig != prev_walk_sig
                     if walk_changed {
                         file_index = empty_file_index()
@@ -373,13 +443,13 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         qh = load_query_history(qh_path)
                     }
                     boosts = make_boost_lookup(frec_table, rts)
-                    index = load_live_index(home, state.cfg, boosts)
+                    index = load_live_index(home, state.cfg, boosts, app_names)
                 }
                 LauncherEffect.IngestFiles { rerender_query } => {
                     if ingest_file_snapshot() is .Some(fi_new) {
                         file_index = fi_new
                         if rerender_query is .Some(rq) {
-                            render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
                         }
                     }
                 }
@@ -387,7 +457,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     if ingest_recent_snapshot(mut recent_buf) is .Some(ri_new) {
                         recent_index = ri_new
                         if rerender_query is .Some(rq) {
-                            render_ui_query(home, index, file_index, recent_index, boosts, qh, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
+                            render_ui_query(home, index, file_index, recent_index, boosts, qh, recent_apps, state.cur_ts, rq, mut m, mut scratch, mut top, mut rows)
                         }
                     }
                 }

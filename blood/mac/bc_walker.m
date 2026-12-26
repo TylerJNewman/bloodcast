@@ -120,6 +120,18 @@ static int bc_blob_push_rec(bc_blob_t *b, uint32_t parent, uint8_t depth, uint8_
     return 0;
 }
 
+static int bc_is_linked_worktree(int dir_fd) {
+    int fd = openat(dir_fd, ".git", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    char buf[1024];
+    ssize_t n = (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) ? read(fd, buf, sizeof(buf) - 1) : 0;
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    return strncmp(buf, "gitdir:", 7) == 0 && strstr(buf, "/worktrees/") != NULL;
+}
+
 typedef struct {
     uint32_t idx;
     int root_fd;
@@ -176,9 +188,9 @@ static void bc_run_file_walk(const char *home) {
         { "Pictures", 5, 2 },
         { "Movies", 5, 2 },
         { "Music", 5, 2 },
-        { "Projects", 5, 2 },
-        { "Developer", 5, 2 },
-        { "code", 4, 0 },
+        { "Projects", 6, 2 },
+        { "Developer", 6, 2 },
+        { "code", 6, 0 },
         { "Library/Mobile Documents/com~apple~CloudDocs", 5, 1 },
         { NULL, 0, 0 }
     };
@@ -341,6 +353,11 @@ static void bc_run_file_walk(const char *home) {
         DIR *dir = fdopendir(dfd);
         if (dir == NULL) {
             close(dfd);
+            free(cur.rel);
+            continue;
+        }
+        if (cur.rel[0] != '\0' && bc_is_linked_worktree(dirfd(dir))) {
+            closedir(dir);
             free(cur.rel);
             continue;
         }

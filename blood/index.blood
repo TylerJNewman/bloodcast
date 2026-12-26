@@ -15,6 +15,8 @@ pub struct Entry {
     initials_start: u32,
     frecency_boost: i64,
     initials_packed: u64,
+    label_start: u32,
+    label_len: u32,
 }
 
 pub struct Index {
@@ -131,6 +133,16 @@ priv fn entry_name_slice(index: Index, e: Entry) -> [u8] {
     index.names.view_of()[s..s + e.name_len.to_u64()]
 }
 
+priv fn entry_label_slice(index: Index, e: Entry) -> [u8] {
+    let s = e.label_start.to_u64()
+    index.names.view_of()[s..s + e.label_len.to_u64()]
+}
+
+@inline
+priv fn is_alias_entry(e: Entry) -> bool {
+    e.label_start != e.name_start
+}
+
 priv fn entry_target_slice(index: Index, e: Entry) -> [u8] {
     let s = e.target_start.to_u64()
     index.targets.view_of()[s..s + e.target_len.to_u64()]
@@ -191,6 +203,8 @@ priv fn append_entry_raw(
         initials_start: init_s,
         frecency_boost: boost,
         initials_packed: packed,
+        label_start: ns,
+        label_len: nl,
     }
     if kind == 2u8 && boost == 0 && ascii {
         cold_entries.push(e)
@@ -1158,8 +1172,61 @@ priv fn stream_single_query(
     out
 }
 
+pub fn parse_app_names(raw: str) -> Map<str, Vec<str>> {
+    let out = Map.new<str, Vec<str>>()
+    let lines = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let parts = lines[i].split("\t")
+        if parts.len() >= 2u64 && parts[0].starts_with("/") {
+            let names = Vec.with_capacity<str>(parts.len())
+            let j: u64 = 1u64
+            while j < parts.len() {
+                if !parts[j].is_empty() {
+                    names.push(parts[j].clone())
+                }
+                j += 1u64
+            }
+            if !names.is_empty() {
+                out.insert(parts[0].clone(), move names)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn append_app(
+    full: str,
+    stem: str,
+    app_names: Map<str, Vec<str>>,
+    mut names: std.bytes.Bytes,
+    mut targets: std.bytes.Bytes,
+    mut initials: Vec<u8>,
+    mut hot: Vec<Entry>,
+    mut cold: Vec<Entry>,
+    boosts: BoostLookup,
+    mut id_scratch: std.bytes.Bytes,
+) {
+    let boost = lookup_boost(boosts, "app", stem, full, mut id_scratch)
+    if app_names.lookup(full) is .Some(known) {
+        let label_at = hot.len()
+        let k: u64 = 0u64
+        while k < known.len() {
+            append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 0u8, known[k], full, boost)
+            let last = hot.len() - 1u64
+            hot[last].label_start = hot[label_at].name_start
+            hot[last].label_len = hot[label_at].name_len
+            k += 1u64
+        }
+    } else {
+        append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 0u8, stem, full, boost)
+    }
+}
+
 priv fn scan_app_dir(
     dir: str,
+    app_names: Map<str, Vec<str>>,
     mut seen: Set<str>,
     mut names: std.bytes.Bytes,
     mut targets: std.bytes.Bytes,
@@ -1182,8 +1249,7 @@ priv fn scan_app_dir(
             if !has_control_byte(full) && !seen.contains(full) {
                 let _ = seen.insert(full.clone())
                 let stem = item.name[0u64..item.name.len() - 4u64]
-                let boost = lookup_boost(boosts, "app", stem, full, mut id_scratch)
-                append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 0u8, stem, full, boost)
+                append_app(full, stem, app_names, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
             }
         }
         i += 1
@@ -1205,7 +1271,7 @@ priv fn push_cmd(
     append_entry_raw(mut names, mut targets, mut initials, mut hot, mut cold, 1u8, name, target, boost)
 }
 
-priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup) -> Index needs { std.sys.Fs } {
+priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup, app_names: Map<str, Vec<str>>) -> Index needs { std.sys.Fs } {
     let names = std.bytes.Bytes.with_capacity(8192)
     let targets = std.bytes.Bytes.with_capacity(16384)
     let initials = Vec.with_capacity<u8>(1024)
@@ -1213,12 +1279,13 @@ priv fn load_live_index(home: str, cfg: Config, boosts: BoostLookup) -> Index ne
     let cold = Vec.with_capacity<Entry>(8)
     let seen = Set.new<str>()
     let id_scratch = std.bytes.Bytes.with_capacity(128)
-    scan_app_dir("/Applications", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
-    scan_app_dir("/System/Applications", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
-    scan_app_dir("/System/Applications/Utilities", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
-    scan_app_dir("/Applications/Utilities", mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    append_app("/System/Library/CoreServices/Finder.app", "Finder", app_names, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/Applications", app_names, mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/System/Applications", app_names, mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/System/Applications/Utilities", app_names, mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+    scan_app_dir("/Applications/Utilities", app_names, mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
     if !home.is_empty() {
-        scan_app_dir(std.path.join(home, "Applications"), mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
+        scan_app_dir(std.path.join(home, "Applications"), app_names, mut seen, mut names, mut targets, mut initials, mut hot, mut cold, boosts, mut id_scratch)
     }
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Search Files", "search files", boosts, mut id_scratch)
     push_cmd(mut names, mut targets, mut initials, mut hot, mut cold, "Edit Config", "open config", boosts, mut id_scratch)
@@ -2706,6 +2773,10 @@ pub fn top_default_entries(index: Index, limit: u64, mut top: Vec<Hit>) {
     let n = index.entries.len()
     while i < n {
         let e = index.entries[i]
+        if is_alias_entry(e) {
+            i += 1
+            continue
+        }
         let hit = Hit { score: e.frecency_boost, idx: i, name_len: e.name_len.to_u64() }
         let cur_n = top.len()
         if cur_n < limit || default_entry_better(index, hit, top[cur_n - 1u64]) {
