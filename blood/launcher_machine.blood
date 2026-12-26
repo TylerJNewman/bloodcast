@@ -396,7 +396,7 @@ pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str
     }
     else if kind == 2u8 { "Return to open  ·  Command K to preview, copy or more" }
     else if kind == 3u8 {
-        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up" }
+        if (mode_flags & mode_flag_browsing()) != 0u32 { "Return to look inside  ·  Shift-Tab to go up  ·  Command K for more" }
         else { "Tab to look inside  ·  Return to open in Finder" }
     }
     else if target.starts_with("act:") {

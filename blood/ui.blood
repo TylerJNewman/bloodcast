@@ -98,7 +98,7 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
 
 priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, previous_first: bool, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
-    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & mode_flag_opening()) == 0u32 && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
+    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & (mode_flag_opening() | mode_flag_browsing())) == 0u32 && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
     let browsing = (mode_flags & mode_flag_browsing()) != 0u32
     let file_actions = false
     let k: u64 = 0u64

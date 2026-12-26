@@ -65,6 +65,8 @@ Reviews: Astra 6, 6.5, 5.5 and 6, Opus 5.5 and 5.5. The first four read in full 
 | Round 2 | 16 of 16 | 45 of 45 | 7.5 | 2.0 ms | 10.8 ms | 0.76 MB | 18.4 MB |
 | Round 3, not kept | 16 of 16 | 45 of 45 | 7.5 | 2.2 ms | 8.9 ms | 0.76 MB | 17.9 MB |
 | Round 4 | 16 of 16 | 45 of 45 | 8 | 1.7 ms | 13.9 ms | 0.76 MB | 17.9 MB |
+| Round 5, no gain | 16 of 16 | 45 of 45 | 8 | 1.6 ms | 8.2 ms | 0.76 MB | 17.7 MB |
+| Round 6, no gain | 16 of 16 | 45 of 45 | 8 | 2.7 ms | 12.5 ms | 0.80 MB | 17.5 MB |
 
 Round 1 added help, picking a new shortcut in the window, actions on Cmd+K, a search box that says what to type, spoken rows for VoiceOver, and file search up to 200,000 files. Reviews: Astra 7.5 and 7.5, Opus 7 and 7. All four said that the opening list looks alphabetical instead of showing recent apps first, and that a file row does not hint at Cmd+K. Three named the weak scattered matches for "cal", and three the folder path repeated on every row while browsing.
 
@@ -73,3 +75,9 @@ Round 2 taught file search to match whole words, short forms, joined names, typo
 Round 3 added a line at the bottom that says in words what each key does, Copy File, a Finder search when nothing matches, and folder locations written as "Documents › Clients". Return now goes into a folder while browsing. It took four sets of reviews, with fixes between them. Opus went from 7.5 to 8, but Astra ended at 7.5 and 7.5, so the lowest score did not move and the round was not merged by itself. One bug fix from it was: right after launch, the opening list could be alphabetical instead of showing running apps first.
 
 Round 4 built on round 3 and added scrolling through long folders, a date on the selected file, calmer colors, and example searches in help. One set of reviews: Astra 8 and 8, Opus 8 and 8. Most said that the opening footer is crowded, that dates should show on every file, and that help rows should say what Return does. The first task needs the opening screen to name the shortcut, so removing that reminder means changing the task first, in a round of its own.
+
+Round 5 put dates on every file, moved the shortcut reminder out of the footer, and reworded help. Reviews: Astra 8 and 8, Opus 8 and 8.
+
+Round 6 added what Tyler asked for: looks, Sleep, Start Screen Saver and Toggle Dark Mode, a check for a shortcut that macOS already uses, a message when an action fails, and the Return hint on the selected row of the opening screen. It also added Open With, Quit, a "Recent apps" heading and a back arrow in folders. Reviews: Astra 8 and 8, Opus 8 and 8. One footer hint for folders changed after the reviews.
+
+Neither round raised the lowest review, so the climb stopped at 8 of 10, one short of its target. The other two targets are met. Both rounds were kept: round 6 holds features that Tyler asked for and builds on round 5, and no limit broke. The reviewers still named the running dots, help rows that mix tips with actions, long footers, and an opening screen that does not mention the arrow keys.
