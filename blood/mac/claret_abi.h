@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 enum {
-    BC_UI_ABI_VERSION = 7,
+    BC_UI_ABI_VERSION = 8,
 };
 
 enum {
@@ -23,6 +23,10 @@ enum {
     BC_EV_CONFIG_CHANGED = 11,
     BC_EV_OPEN_CONFIG = 12,
     BC_EV_HIDDEN = 13,
+    BC_EV_BACK = 14,
+    BC_EV_ACTIONS = 15,
+    BC_EV_TAB_BACK = 16,
+    BC_EV_HOTKEY = 17,
 };
 
 enum {
@@ -39,11 +43,14 @@ enum {
     BC_CAP_QUICKLOOKABLE = 1u << 3,
     BC_CAP_TABBABLE = 1u << 4,
     BC_CAP_RUNNING = 1u << 5,
+    BC_CAP_SHOWS_HOTKEY = 1u << 6,
 };
 
 enum {
     BC_MODE_FILE_SEARCH = 1u << 0,
     BC_MODE_INLINE_FILES = 1u << 1,
+    BC_MODE_NEW_USER = 1u << 2,
+    BC_MODE_ACTIONS = 1u << 3,
 };
 
 typedef struct {
@@ -86,9 +93,14 @@ typedef struct {
         size_t name_len,
         const uint8_t *target_ptr,
         size_t target_len,
+        const uint8_t *detail_ptr,
+        size_t detail_len,
         int64_t score
     );
     void (*render_results)(uint32_t mode_flags);
+    void (*set_title)(const uint8_t *title_ptr, size_t title_len);
+    void (*show_notice)(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
+    int32_t (*try_hotkey)(const uint8_t *spec_ptr, size_t spec_len);
     void (*present_panel)(void);
     void (*hide)(void);
     void (*set_query)(const uint8_t *query_ptr, size_t query_len, uint32_t select_all);
@@ -167,9 +179,14 @@ void bc_ui_push_result(
     size_t name_len,
     const uint8_t *target_ptr,
     size_t target_len,
+    const uint8_t *detail_ptr,
+    size_t detail_len,
     int64_t score
 );
 void bc_ui_render_results(uint32_t mode_flags);
+void bc_ui_set_title(const uint8_t *title_ptr, size_t title_len);
+void bc_ui_show_notice(const uint8_t *msg_ptr, size_t msg_len, uint32_t capture);
+int32_t bc_ui_try_hotkey(const uint8_t *spec_ptr, size_t spec_len);
 void bc_ui_present_panel(void);
 void bc_ui_hide(void);
 void bc_ui_set_query(const uint8_t *query_ptr, size_t query_len, uint32_t select_all);

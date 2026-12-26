@@ -66,7 +66,9 @@ To use `Cmd+Space` when Spotlight already holds it, disable Show Spotlight searc
 
 ## Customize
 
-Press `Cmd+,` in Claret, run `Edit Config`, or choose **Edit Config...** from the menu bar icon. Claret creates a commented `~/.config/claret/config.tsv` and opens it in your default text editor. Saving the file applies changes automatically (or press `Cmd+R`):
+To change the key that opens Claret, type `shortcut`, press `Return`, and press the new keys. Claret refuses keys that other apps rely on, such as `Cmd+C`.
+
+For everything else, press `Cmd+,` in Claret, run `Edit Config`, or choose **Edit Config...** from the menu bar icon. Claret creates a commented `~/.config/claret/config.tsv` and opens it in your default text editor. Saving the file applies changes automatically (or press `Cmd+R`):
 
 ```tsv
 # Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none
@@ -79,7 +81,7 @@ theme	slate
 # accent	#60a5fa
 # bg	#121a2c
 
-# Search box placeholder, panel width in pixels (480 to 960), and query resume window in seconds (0 disables)
+# Search box text, panel width in pixels (480 to 960), and query resume window in seconds (0 disables)
 placeholder	Launch
 width	680
 resume_secs	10
@@ -104,14 +106,18 @@ cmd	Sleep Display	shell	pmset displaysleepnow
 | `Return` | Open or switch to app, or open file, folder, or command |
 | `>` | Search files |
 | `~/` or `/` | Browse folders live |
-| `Tab` | Drill into folder or enter `Search Files` |
+| `Tab` / `Shift+Tab` | Go into a folder, or back up |
+| `Cmd+K` | List everything you can do with the selected row |
 | `Cmd+Y` | Quick Look preview |
 | `Cmd+Return` or `Cmd+Shift+O` | Reveal in Finder |
 | `Cmd+Shift+C` | Copy path |
 | `Cmd+1` to `Cmd+8` | Jump to row |
 | `Cmd+R` | Refresh apps, files, and config |
 | `Cmd+,` | Edit config (`~/.config/claret/config.tsv`) |
-| `Esc` / `Cmd+Q` | Clear or close / Quit |
+| `Esc` | Clear or close |
+| `Cmd+W` / `Cmd+Q` | Close the window. Claret keeps running; quit it from the menu bar icon |
+
+Type `help` or `?` to see how to use Claret.
 
 ## License
 

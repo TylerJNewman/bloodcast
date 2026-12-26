@@ -30,7 +30,7 @@ pub fn default_config() -> Config {
         accent_rgb: 0u32,
         has_bg: false,
         bg_rgb: 0u32,
-        placeholder: "Claret",
+        placeholder: "Search apps and files",
         panel_width: 640u32,
         resume_secs: 10u32,
         default_folders: true,
@@ -55,7 +55,7 @@ pub fn default_config_path(home: str) -> str {
 }
 
 pub fn default_config_template() -> str {
-    "# Claret configuration (~/.config/claret/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in Claret.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tClaret\n# width\t640\n\n# Seconds to resume last query when reopened after blur or hotkey toggle (0 disables, max 3600)\n# resume_secs\t10\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
+    "# Claret configuration (~/.config/claret/config.tsv)\n# Lines starting with # are comments.\n# Save this file to apply changes automatically, or press Cmd+R in Claret.\n\n# Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none\n# hotkey\tcmd+space\n\n# Theme preset: blood (default), slate, midnight, amber, emerald, light\n# theme\tblood\n\n# Optional hex color overrides (#RRGGBB)\n# accent\t#e04856\n# bg\t#2c0e13\n\n# Search box placeholder and panel width in pixels (480 to 960)\n# placeholder\tSearch apps and files\n# width\t640\n\n# Seconds to resume last query when reopened after blur or hotkey toggle (0 disables, max 3600)\n# resume_secs\t10\n\n# Extra folders to index for > file search (repeatable, ~/ or / paths)\n# folder\t~/Work\n# folder\t/Volumes/External\n\n# Extra directory names to skip when indexing files (repeatable)\n# skip\t.venv\n# skip\tbazel-out\n\n# Set to off to index only the folder lines above\n# default_folders\ton\n\n# Custom commands (tab-separated):\n#   cmd\t<Name>\topen\t<URL or path>\n#   cmd\t<Name>\tshell\t<command>\n# cmd\tGitHub\topen\thttps://github.com\n# cmd\tNotes\topen\t~/Documents/Notes\n# cmd\tSleep Display\tshell\tpmset displaysleepnow\n"
 }
 
 priv fn move_into_place(old_path: str, new_path: str) -> bool needs { std.sys.Fs } {
@@ -241,6 +241,96 @@ pub fn normalize_hotkey_spec(raw: str) -> Option<str> {
     if has_cmd { out.push_str("cmd+") }
     out.push_str(key)
     .Some((try out.into_str()).ok() ?? "")
+}
+
+pub fn hotkey_label(spec: str) -> str {
+    let parts = spec.split("+")
+    let out = std.bytes.Bytes.with_capacity(24u64)
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let p = parts[i]
+        if p == "ctrl" { out.push_str("⌃") }
+        else if p == "opt" { out.push_str("⌥") }
+        else if p == "shift" { out.push_str("⇧") }
+        else if p == "cmd" { out.push_str("⌘") }
+        else {
+            let k: [u8] = p
+            let j: u64 = 0u64
+            while j < k.len {
+                out.push_byte(if j == 0u64 && k[j] >= 97u8 && k[j] <= 122u8 { k[j] - 32u8 } else { k[j] })
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    (try out.into_str()).ok() ?? ""
+}
+
+pub fn hotkey_problem(raw: str) -> str {
+    let spec = normalize_hotkey_spec(raw) ?? "none"
+    let parts = spec.split("+")
+    let held: u64 = 0u64
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if parts[i] == "ctrl" || parts[i] == "opt" || parts[i] == "cmd" {
+            held += 1u64
+        }
+        i += 1u64
+    }
+    if held == 0u64 {
+        return "Hold ⌘, ⌥ or ⌃ while you press a letter, number or Space."
+    }
+    let key: [u8] = parts[parts.len() - 1u64]
+    let free_key = parts[parts.len() - 1u64] == "space" || (key.len > 1u64 && key[0] == 102u8)
+    if held == 1u64 && !free_key {
+        return "${hotkey_label(spec)} already does something in many apps. Hold one more of ⌘, ⌥ or ⌃."
+    }
+    ""
+}
+
+pub fn with_hotkey_line(raw: str, spec: str) -> str {
+    let lines = raw.split("\n")
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 32u64)
+    let done = false
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let b = trim_ascii_slice(lines[i])
+        let is_key = b.len > 6u64 && lower_ascii_str(b[0u64..6u64]) == "hotkey" && (b[6] == 9u8 || b[6] == 32u8)
+        if is_key {
+            if !done {
+                out.push_str("hotkey\t${spec}\n")
+                done = true
+            }
+        } else if i + 1u64 < lines.len() {
+            out.push_str(lines[i])
+            out.push_str("\n")
+        } else if !lines[i].is_empty() {
+            out.push_str(lines[i])
+            out.push_str("\n")
+        }
+        i += 1u64
+    }
+    if !done {
+        out.push_str("hotkey\t${spec}\n")
+    }
+    (try out.into_str()).ok() ?? ""
+}
+
+pub fn save_hotkey(path: str, spec: str) -> bool needs { std.sys.Fs } {
+    if !ensure_config_file(path) {
+        return false
+    }
+    try {
+        let next = with_hotkey_line(std.sys.Fs.read_text(path)?, spec)
+        if next.is_empty() {
+            return false
+        }
+        std.sys.Fs.write(path, std.bytes.of_str(next))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.Malformed { .. } => false,
+    }
 }
 
 pub fn theme_id_of(theme: str) -> u32 {

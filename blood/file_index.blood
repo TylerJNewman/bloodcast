@@ -568,6 +568,18 @@ pub fn is_path_query(q: str) -> bool {
     false
 }
 
+pub fn path_query_parent(q: str) -> str {
+    let b: [u8] = q
+    let end = b.len
+    if end > 0u64 && b[end - 1u64] == 47u8 {
+        end -= 1u64
+    }
+    while end > 0u64 && b[end - 1u64] != 47u8 {
+        end -= 1u64
+    }
+    if end > 0u64 { q[0u64..end].clone() } else if q.starts_with("~") { "~/" } else { "/" }
+}
+
 pub fn format_tab_path(home: str, path: str) -> str {
     let out = std.bytes.Bytes.with_capacity(path.len() + 4u64)
     let hb: [u8] = home

@@ -9,6 +9,8 @@ pub enum ItemAction {
     EnterFileSearch,
     EditConfig,
     ReloadConfig,
+    ChangeHotkey,
+    SetQuery { query: str },
 }
 
 @derive(Copy)
@@ -30,6 +32,8 @@ pub enum SecondaryOp {
 pub enum PanelMode {
     Hidden { resume_query: str, dismissed_at: u64 },
     Visible { query: str },
+    Actions { query: str, row: UiRow },
+    PickingHotkey,
 }
 
 pub struct LauncherState {
@@ -55,6 +59,10 @@ pub enum LauncherEvent {
     RefreshRequested { manual: bool, cfg_stamp: u64, now_ts: u64 },
     FilesReady,
     RecentReady,
+    Back,
+    ShowActions { row_index: u64 },
+    TabBack,
+    HotkeyPicked { spec: str },
     Quit,
 }
 
@@ -74,6 +82,9 @@ pub enum LauncherEffect {
     ExecuteAction { action: ItemAction, row: UiRow, query: str, now_ts: u64 },
     ExecuteSecondary { op: SecondaryOp, row: UiRow, query: str, now_ts: u64 },
     OpenUserConfig,
+    RenderActions { row: UiRow },
+    AskHotkey { message: str },
+    SaveHotkey { spec: str },
     Stop,
 }
 
@@ -84,11 +95,15 @@ pub fn cap_quicklookable() -> u32 { 8u32 }
 pub fn cap_tabbable() -> u32 { 16u32 }
 
 pub fn cap_running() -> u32 { 32u32 }
+pub fn cap_shows_hotkey() -> u32 { 64u32 }
 
 pub fn max_result_rows() -> u64 { 8u64 }
 pub fn max_inline_files() -> u64 { 3u64 }
 pub fn min_inline_file_query() -> u64 { 3u64 }
 pub fn mode_flag_inline_files() -> u32 { 2u32 }
+pub fn mode_flag_new_user() -> u32 { 4u32 }
+pub fn mode_flag_actions() -> u32 { 8u32 }
+pub fn new_user_opens() -> u64 { 5u64 }
 
 pub fn shows_inline_files(q: str) -> bool {
     q.len() >= min_inline_file_query() && !q.starts_with(">") && !is_path_query(q)
@@ -170,6 +185,21 @@ pub fn row_action_of(kind: u8, target: str) -> Option<ItemAction> {
         if target == "reload config" {
             return .Some(ItemAction.ReloadConfig)
         }
+        if target == "change shortcut" {
+            return .Some(ItemAction.ChangeHotkey)
+        }
+        if target == "show help" {
+            return .Some(ItemAction.SetQuery { query: "help" })
+        }
+        if target == "help:files" || target == "help:actions" {
+            return .Some(ItemAction.SetQuery { query: "> " })
+        }
+        if target == "help:folders" {
+            return .Some(ItemAction.SetQuery { query: "~/" })
+        }
+        if target.starts_with("help:") {
+            return .Some(ItemAction.SetQuery { query: "" })
+        }
         if target.starts_with("open:") {
             return .Some(ItemAction.OpenUrl { url: target[5u64..target.len()].clone() })
         }
@@ -190,6 +220,8 @@ pub fn row_icon_id_of(action: ItemAction) -> u32 {
         }
         ItemAction.RunShell { .. } => 5u32,
         ItemAction.EnterFileSearch => 6u32,
+        ItemAction.ChangeHotkey => 21u32,
+        ItemAction.SetQuery { .. } => 22u32,
         ItemAction.RunWindow { cmd } => {
             if contains_ci_bytes(cmd, "left half") { 7u32 }
             else if contains_ci_bytes(cmd, "right half") { 8u32 }
@@ -206,13 +238,85 @@ pub fn row_icon_id_of(action: ItemAction) -> u32 {
     }
 }
 
+pub fn is_help_query(q: str) -> bool {
+    q == "?" || normalize_history_query(q) == "help"
+}
+
+priv fn text_row(name: str, target: str) -> UiRow {
+    UiRow { kind: 1u8, name: name.clone(), target: target.clone(), id: target.clone(), score: 0, entry_idx: 0u64 }
+}
+
+pub fn help_rows(mut rows: Vec<UiRow>) {
+    rows.clear()
+    rows.push(text_row("Open an app or file", "help:open"))
+    rows.push(text_row("Go back to the app you just used", "help:switch"))
+    rows.push(text_row("Search only files", "help:files"))
+    rows.push(text_row("Browse folders", "help:folders"))
+    rows.push(text_row("Preview, copy or show a file in Finder", "help:actions"))
+    rows.push(text_row("Change Shortcut", "change shortcut"))
+    rows.push(text_row("Edit Config", "open config"))
+}
+
+pub fn action_rows(row: UiRow, mut rows: Vec<UiRow>) {
+    let caps = row_caps_of(row.kind, row.target)
+    rows.clear()
+    rows.push(text_row(if row.kind == 1u8 { "Run" } else { "Open" }, "act:open"))
+    if row.kind == 3u8 {
+        rows.push(text_row("Look Inside", "act:browse"))
+    }
+    if (caps & cap_revealable()) != 0u32 {
+        rows.push(text_row("Show in Finder", "act:reveal"))
+    }
+    if (caps & cap_quicklookable()) != 0u32 {
+        rows.push(text_row("Quick Look", "act:quicklook"))
+    }
+    if (caps & cap_copyable()) != 0u32 {
+        rows.push(text_row(if row.kind == 1u8 { "Copy Link" } else { "Copy Path" }, "act:copy"))
+    }
+}
+
+pub fn row_detail_of(kind: u8, target: str) -> str {
+    if kind != 1u8 { "" }
+    else if target == "search files" { ">" }
+    else if target == "open config" { "⌘," }
+    else if target == "reload config" { "⌘R" }
+    else if target == "help:open" { "Type part of its name" }
+    else if target == "help:switch" { "Open Claret, then ↩" }
+    else if target == "help:files" { "Start with >" }
+    else if target == "help:folders" { "Start with ~/" }
+    else if target == "help:actions" { "⌘K" }
+    else if target == "act:browse" { "⇥" }
+    else if target == "act:reveal" { "⌘↩" }
+    else if target == "act:quicklook" { "⌘Y" }
+    else if target == "act:copy" { "⇧⌘C" }
+    else { "" }
+}
+
+priv fn act_icon_of(target: str) -> u32 {
+    if target == "act:reveal" { 17u32 }
+    else if target == "act:quicklook" { 18u32 }
+    else if target == "act:copy" { 19u32 }
+    else if target == "act:browse" { 20u32 }
+    else { 16u32 }
+}
+
 pub fn row_caps_of(kind: u8, target: str) -> u32 {
     let caps: u32 = 0u32
+    if kind == 1u8 && target.starts_with("act:") {
+        let stay = if target == "act:browse" { 0u32 } else { cap_dismiss_on_activate() }
+        return stay | cap_revealable() | cap_copyable() | cap_quicklookable() | (act_icon_of(target) << 8u32)
+    }
     if row_action_of(kind, target) is .Some(act) {
         let icon_bits = row_icon_id_of(act) << 8u32
         match act {
             ItemAction.EnterFileSearch => {
                 caps |= cap_tabbable() | icon_bits
+            }
+            ItemAction.SetQuery { .. } => {
+                caps |= icon_bits
+            }
+            ItemAction.ChangeHotkey => {
+                caps |= cap_shows_hotkey() | icon_bits
             }
             ItemAction.OpenApp { .. } => {
                 caps |= cap_dismiss_on_activate() | cap_revealable() | cap_copyable() | cap_quicklookable()
@@ -251,6 +355,8 @@ pub fn should_record_usage_for_action(norm_q: str, action: ItemAction) -> bool {
         ItemAction.EnterFileSearch => false,
         ItemAction.EditConfig => false,
         ItemAction.ReloadConfig => false,
+        ItemAction.ChangeHotkey => false,
+        ItemAction.SetQuery { .. } => false,
         _ => true,
     }
 }
@@ -321,6 +427,14 @@ pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> L
         LauncherEvent.OpenConfigRequested
     } else if ev.kind == 13u32 {
         LauncherEvent.Hidden { reason: decode_dismiss_reason(ev.row_index), now_ts: now_ts }
+    } else if ev.kind == 14u32 {
+        LauncherEvent.Back
+    } else if ev.kind == 15u32 {
+        LauncherEvent.ShowActions { row_index: ev.row_index.to_u64() }
+    } else if ev.kind == 16u32 {
+        LauncherEvent.TabBack
+    } else if ev.kind == 17u32 {
+        LauncherEvent.HotkeyPicked { spec: qstr.clone() }
     } else {
         LauncherEvent.Quit
     }
@@ -329,8 +443,39 @@ pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> L
 priv fn active_query_of(mode: PanelMode) -> str {
     match mode {
         PanelMode.Visible { query } => query.clone(),
+        PanelMode.Actions { query, .. } => query.clone(),
+        PanelMode.PickingHotkey => "",
         PanelMode.Hidden { .. } => "",
     }
+}
+
+priv fn acted_row_of(mode: PanelMode) -> Option<UiRow> {
+    match mode {
+        PanelMode.Actions { row, .. } => .Some(clone_ui_row(row)),
+        _ => .None,
+    }
+}
+
+priv fn go_to_query(mut state: LauncherState, q: str, select_all: bool, mut out: Vec<LauncherEffect>) {
+    state.mode = PanelMode.Visible { query: q.clone() }
+    out.push(LauncherEffect.SyncQuery { query: q.clone(), select_all: select_all })
+    out.push(LauncherEffect.RenderQuery { query: q.clone() })
+}
+
+priv fn close_with(mut state: LauncherState, move eff: LauncherEffect, mut out: Vec<LauncherEffect>) {
+    state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+    out.push(LauncherEffect.HidePanel)
+    out.push(move eff)
+    out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+    out.push(LauncherEffect.RenderQuery { query: "" })
+}
+
+priv fn secondary_op_of(target: str) -> Option<SecondaryOp> {
+    if target == "act:reveal" { .Some(SecondaryOp.Reveal) }
+    else if target == "act:quicklook" { .Some(SecondaryOp.QuickLook) }
+    else if target == "act:copy" { .Some(SecondaryOp.Copy) }
+    else if target == "act:browse" { .Some(SecondaryOp.Tab) }
+    else { .None }
 }
 
 priv fn file_rerender_query(mode: PanelMode) -> Option<str> {
@@ -338,7 +483,58 @@ priv fn file_rerender_query(mode: PanelMode) -> Option<str> {
         PanelMode.Visible { query } => {
             if query.starts_with(">") || shows_inline_files(query) { .Some(query.clone()) } else { .None }
         }
-        PanelMode.Hidden { .. } => .None,
+        _ => .None,
+    }
+}
+
+priv fn activate_row(mut state: LauncherState, row: UiRow, now_ts: u64, mut out: Vec<LauncherEffect>) {
+    let cur_q = active_query_of(state.mode)
+    if row_action_of(row.kind, row.target) is .Some(act) {
+        match act {
+            ItemAction.EnterFileSearch => go_to_query(mut state, "> ", false, mut out),
+            ItemAction.SetQuery { query } => go_to_query(mut state, query, query == "help", mut out),
+            ItemAction.ChangeHotkey => {
+                state.mode = PanelMode.PickingHotkey
+                out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                out.push(LauncherEffect.AskHotkey { message: "Hold ⌘, ⌥ or ⌃ and press a key. Esc keeps the one you have." })
+            }
+            ItemAction.ReloadConfig => {
+                state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                state.last_refresh_ts = now_ts
+                state.last_files_ts = now_ts
+                out.push(LauncherEffect.HidePanel)
+                out.push(LauncherEffect.ReloadConfig { force_walk: true })
+                out.push(LauncherEffect.ReloadUsageAndIndex { now_ts: now_ts })
+                out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                out.push(LauncherEffect.RenderQuery { query: "" })
+            }
+            _ => {
+                close_with(mut state, LauncherEffect.ExecuteAction { action: act, row: clone_ui_row(row), query: cur_q, now_ts: now_ts }, mut out)
+            }
+        }
+    }
+}
+
+priv fn run_secondary(mut state: LauncherState, op: SecondaryOp, row: UiRow, now_ts: u64, mut out: Vec<LauncherEffect>) {
+    if op is SecondaryOp.Tab {
+        if row_action_of(row.kind, row.target) is .Some(ItemAction.EnterFileSearch) {
+            go_to_query(mut state, "> ", false, mut out)
+        } else if row.kind == 3u8 {
+            let next_q = format_tab_path(state.home, row.target)
+            go_to_query(mut state, next_q, false, mut out)
+        }
+        return
+    }
+    let caps = row_caps_of(row.kind, row.target)
+    let need = match op {
+        SecondaryOp.Reveal => cap_revealable(),
+        SecondaryOp.Copy => cap_copyable(),
+        SecondaryOp.QuickLook => cap_quicklookable(),
+        SecondaryOp.Tab => 0u32,
+    }
+    if (caps & need) != 0u32 {
+        let cur_q = active_query_of(state.mode)
+        close_with(mut state, LauncherEffect.ExecuteSecondary { op: op, row: clone_ui_row(row), query: cur_q, now_ts: now_ts }, mut out)
     }
 }
 
@@ -361,8 +557,8 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                         resumed = true
                     }
                 }
-                PanelMode.Visible { query } => {
-                    active_q = query.clone()
+                _ => {
+                    active_q = active_query_of(state.mode)
                 }
             }
             state.mode = PanelMode.Visible { query: active_q.clone() }
@@ -396,32 +592,17 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
         }
         LauncherEvent.Hidden { reason, now_ts } => {
             state.cur_ts = now_ts
-            match state.mode {
-                PanelMode.Visible { query } => {
-                    match reason {
-                        DismissReason.Blur => {
-                            state.mode = PanelMode.Hidden { resume_query: query.clone(), dismissed_at: now_ts }
-                        }
-                        DismissReason.HotkeyToggle => {
-                            state.mode = PanelMode.Hidden { resume_query: query.clone(), dismissed_at: now_ts }
-                        }
-                        DismissReason.Escape => {
-                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "" })
-                        }
-                        DismissReason.Activated => {
-                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "" })
-                        }
-                    }
+            let keep = reason is DismissReason.Blur || reason is DismissReason.HotkeyToggle
+            if state.mode is PanelMode.Hidden { .. } {
+                if !keep {
+                    state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
                 }
-                PanelMode.Hidden { .. } => {
-                    if reason is DismissReason.Escape || reason is DismissReason.Activated {
-                        state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                    }
-                }
+            } else if keep {
+                state.mode = PanelMode.Hidden { resume_query: active_query_of(state.mode), dismissed_at: now_ts }
+            } else {
+                state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
+                out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                out.push(LauncherEffect.RenderQuery { query: "" })
             }
         }
         LauncherEvent.QueryChanged { raw } => {
@@ -473,73 +654,57 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                 out.push(LauncherEffect.RenderQuery { query: query.clone() })
             }
         }
+        LauncherEvent.Back => {
+            if !(state.mode is PanelMode.Hidden { .. }) {
+                let q = active_query_of(state.mode)
+                go_to_query(mut state, q, false, mut out)
+            }
+        }
+        LauncherEvent.TabBack => {
+            let q = active_query_of(state.mode)
+            if state.mode is PanelMode.Visible { .. } && is_path_query(q) {
+                go_to_query(mut state, path_query_parent(q), false, mut out)
+            }
+        }
+        LauncherEvent.ShowActions { row_index } => {
+            if state.mode is PanelMode.Visible { .. } && row_index < rows.len() && !rows[row_index].target.starts_with("help:") {
+                let row = clone_ui_row(rows[row_index])
+                state.mode = PanelMode.Actions { query: active_query_of(state.mode), row: clone_ui_row(row) }
+                out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                out.push(LauncherEffect.RenderActions { row: row })
+            }
+        }
+        LauncherEvent.HotkeyPicked { spec } => {
+            if state.mode is PanelMode.PickingHotkey {
+                let problem = hotkey_problem(spec)
+                if problem.is_empty() {
+                    out.push(LauncherEffect.SaveHotkey { spec: spec.clone() })
+                } else {
+                    out.push(LauncherEffect.AskHotkey { message: problem })
+                }
+            }
+        }
         LauncherEvent.ActivateRow { row_index, now_ts } => {
             if row_index < rows.len() {
                 state.cur_ts = now_ts
-                let row = clone_ui_row(rows[row_index])
-                let cur_q = active_query_of(state.mode)
-                if row_action_of(row.kind, row.target) is .Some(act) {
-                    match act {
-                        ItemAction.EnterFileSearch => {
-                            state.mode = PanelMode.Visible { query: "> " }
-                            out.push(LauncherEffect.SyncQuery { query: "> ", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "> " })
-                        }
-                        ItemAction.ReloadConfig => {
-                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                            state.last_refresh_ts = now_ts
-                            state.last_files_ts = now_ts
-                            out.push(LauncherEffect.HidePanel)
-                            out.push(LauncherEffect.ReloadConfig { force_walk: true })
-                            out.push(LauncherEffect.ReloadUsageAndIndex { now_ts: now_ts })
-                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "" })
-                        }
-                        _ => {
-                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                            out.push(LauncherEffect.HidePanel)
-                            out.push(LauncherEffect.ExecuteAction { action: act, row: row, query: cur_q, now_ts: now_ts })
-                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "" })
-                        }
+                if acted_row_of(state.mode) is .Some(acted) {
+                    if secondary_op_of(rows[row_index].target) is .Some(op) {
+                        run_secondary(mut state, op, acted, now_ts, mut out)
+                    } else {
+                        activate_row(mut state, acted, now_ts, mut out)
                     }
+                } else {
+                    activate_row(mut state, rows[row_index], now_ts, mut out)
                 }
             }
         }
         LauncherEvent.RowSecondary { op, row_index, now_ts } => {
             if row_index < rows.len() {
                 state.cur_ts = now_ts
-                let row = clone_ui_row(rows[row_index])
-                let cur_q = active_query_of(state.mode)
-                match op {
-                    SecondaryOp.Tab => {
-                        if row_action_of(row.kind, row.target) is .Some(ItemAction.EnterFileSearch) {
-                            state.mode = PanelMode.Visible { query: "> " }
-                            out.push(LauncherEffect.SyncQuery { query: "> ", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "> " })
-                        } else if row.kind == 3u8 {
-                            let next_q = format_tab_path(state.home, row.target)
-                            state.mode = PanelMode.Visible { query: next_q.clone() }
-                            out.push(LauncherEffect.SyncQuery { query: next_q.clone(), select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: next_q })
-                        }
-                    }
-                    _ => {
-                        let caps = row_caps_of(row.kind, row.target)
-                        let allowed = match op {
-                            SecondaryOp.Reveal => (caps & cap_revealable()) != 0u32,
-                            SecondaryOp.Copy => (caps & cap_copyable()) != 0u32,
-                            SecondaryOp.QuickLook => (caps & cap_quicklookable()) != 0u32,
-                            SecondaryOp.Tab => false,
-                        }
-                        if allowed {
-                            state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
-                            out.push(LauncherEffect.HidePanel)
-                            out.push(LauncherEffect.ExecuteSecondary { op: op, row: row, query: cur_q, now_ts: now_ts })
-                            out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
-                            out.push(LauncherEffect.RenderQuery { query: "" })
-                        }
-                    }
+                if acted_row_of(state.mode) is .Some(acted) {
+                    run_secondary(mut state, op, acted, now_ts, mut out)
+                } else {
+                    run_secondary(mut state, op, rows[row_index], now_ts, mut out)
                 }
             }
         }
