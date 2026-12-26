@@ -285,7 +285,7 @@ uint64_t bc_ui_running_apps_copy(uint8_t *buf_ptr, size_t buf_cap) {
         }
         for (NSNumber *pid in order) {
             NSString *path = live[pid][1];
-            if (![known containsObject:path]) {
+            if (known != nil && ![known containsObject:path]) {
                 path = by_id[live[pid][2]];
             }
             if (path != nil || [pid isEqual:current]) {
