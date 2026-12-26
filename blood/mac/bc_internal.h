@@ -1,7 +1,7 @@
-#ifndef BLOODCAST_INTERNAL_H
-#define BLOODCAST_INTERNAL_H
+#ifndef CLARET_INTERNAL_H
+#define CLARET_INTERNAL_H
 
-#import "mac/bloodcast_abi.h"
+#import "mac/claret_abi.h"
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>

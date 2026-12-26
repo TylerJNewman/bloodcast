@@ -42,7 +42,7 @@ static uint32_t g_theme_gen = 1u;
 static char g_cfg_hotkey[64] = "";
 static char g_active_hotkey[64] = "__unset__";
 static int g_hotkey_is_fallback = 0;
-static char g_cfg_placeholder[80] = "BloodCast";
+static char g_cfg_placeholder[80] = "Claret";
 static uint32_t g_mode_flags = 0u;
 static int g_pending_select_all = 0;
 static CGFloat g_laid_out_w = 0.0;
@@ -90,20 +90,20 @@ static NSMutableDictionary<NSString *, NSImage *> *g_icon_cache = nil;
 static NSStatusItem *g_status_item = nil;
 static NSMenuItem *g_open_menu_item = nil;
 
-@interface BloodCastPanel : NSPanel
+@interface ClaretPanel : NSPanel
 @end
 
-@class BloodCastDelegate;
-@class BloodCastRowView;
-@class BloodCastDropletView;
+@class ClaretDelegate;
+@class ClaretRowView;
+@class ClaretDropletView;
 
-static BloodCastPanel *g_panel = nil;
-static BloodCastDelegate *g_delegate = nil;
+static ClaretPanel *g_panel = nil;
+static ClaretDelegate *g_delegate = nil;
 static NSVisualEffectView *g_vev = nil;
-static BloodCastDropletView *g_droplet_view = nil;
+static ClaretDropletView *g_droplet_view = nil;
 static NSTextField *g_search_field = nil;
 static NSTextField *g_empty_label = nil;
-static NSMutableArray<BloodCastRowView *> *g_row_views = nil;
+static NSMutableArray<ClaretRowView *> *g_row_views = nil;
 static NSView *g_tint_view = nil;
 static NSView *g_divider_top = nil;
 static CAGradientLayer *g_bg_gradient = nil;
@@ -551,10 +551,10 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
     return img;
 }
 
-@interface BloodCastDropletView : NSView
+@interface ClaretDropletView : NSView
 @end
 
-@implementation BloodCastDropletView
+@implementation ClaretDropletView
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     bc_ensure_theme();
@@ -563,7 +563,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
 }
 @end
 
-@interface BloodCastRowView : NSView
+@interface ClaretRowView : NSView
 @property (nonatomic, assign) uint32_t rowIndex;
 @property (nonatomic, assign) int lastSelected;
 @property (nonatomic, assign) uint8_t lastKind;
@@ -578,7 +578,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
 @property (nonatomic, strong) NSView *runningDot;
 @end
 
-@implementation BloodCastRowView
+@implementation ClaretRowView
 
 - (instancetype)initWithFrame:(NSRect)frame rowIndex:(uint32_t)idx {
     self = [super initWithFrame:frame];
@@ -725,7 +725,7 @@ static NSImage *bc_icon_for_result(uint8_t kind, uint32_t caps, NSString *target
 
 static void bc_refresh_selection_visuals(void) {
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
-        BloodCastRowView *rv = g_row_views[i];
+        ClaretRowView *rv = g_row_views[i];
         if (i < g_result_count) {
             [rv applySelected:((int32_t)i == g_selected) kind:g_result_kinds[i]];
         }
@@ -784,7 +784,7 @@ static void bc_position_panel_for_height(CGFloat totalH) {
 
     CGFloat listTop = headerY - BC_LIST_PAD;
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
-        BloodCastRowView *rv = g_row_views[i];
+        ClaretRowView *rv = g_row_views[i];
         if (i < g_result_count) {
             CGFloat ry = listTop - (CGFloat)(i + 1) * BC_ROW_H;
             NSRect rf = NSMakeRect(10, ry, pw - 20, BC_ROW_H);
@@ -940,7 +940,7 @@ static void bc_toggle_panel(void) {
     }
 }
 
-@implementation BloodCastPanel
+@implementation ClaretPanel
 
 - (BOOL)canBecomeKeyWindow {
     return YES;
@@ -1113,10 +1113,10 @@ static void bc_toggle_panel(void) {
 
 @end
 
-@interface BloodCastDelegate : NSResponder <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
+@interface ClaretDelegate : NSResponder <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
 @end
 
-@implementation BloodCastDelegate
+@implementation ClaretDelegate
 
 - (BOOL)acceptsPreviewPanelControl:(id)panel {
     return bc_ql_accepts_panel(panel);
@@ -1276,7 +1276,7 @@ static void bc_update_status_bar_visuals(void) {
         NSImage *icon = bc_droplet_image(16.0, bc_rgba(g_theme.acc_r, g_theme.acc_g, g_theme.acc_b, 1.0));
         icon.template = NO;
         g_status_item.button.image = icon;
-        g_status_item.button.toolTip = [NSString stringWithFormat:@"BloodCast%@", suffix];
+        g_status_item.button.toolTip = [NSString stringWithFormat:@"Claret%@", suffix];
     }
     if (g_open_menu_item != nil) {
         g_open_menu_item.title = [NSString stringWithFormat:@"Open%@", suffix];
@@ -1312,7 +1312,7 @@ static void bc_apply_theme_to_views(void) {
     }
     if (g_search_field != nil) {
         g_search_field.textColor = bc_rgba(g_theme.txt_pri_r, g_theme.txt_pri_g, g_theme.txt_pri_b, g_theme.txt_pri_a);
-        NSString *ph = [NSString stringWithUTF8String:g_cfg_placeholder] ?: @"BloodCast";
+        NSString *ph = [NSString stringWithUTF8String:g_cfg_placeholder] ?: @"Claret";
         g_search_field.placeholderAttributedString = [[NSAttributedString alloc]
             initWithString:ph
                 attributes:@{
@@ -1431,14 +1431,14 @@ static void bc_register_configured_hotkey(int force) {
         if (reg == noErr) {
             g_hotkey_label = @"⌘Space";
         } else {
-            fprintf(stderr, "bloodcast: Cmd+Space unavailable (status=%d); falling back to Option+Space\n", (int)reg);
+            fprintf(stderr, "claret: Cmd+Space unavailable (status=%d); falling back to Option+Space\n", (int)reg);
             reg = RegisterEventHotKey(kVK_Space, optionKey, hk_id, GetApplicationEventTarget(), 0, &g_hotkey_ref);
             if (reg == noErr) {
                 g_hotkey_label = @"⌥Space";
                 g_hotkey_is_fallback = 1;
             } else {
                 g_hotkey_label = @"";
-                fprintf(stderr, "bloodcast: Option+Space unavailable too (status=%d); use menu bar icon\n", (int)reg);
+                fprintf(stderr, "claret: Option+Space unavailable too (status=%d); use menu bar icon\n", (int)reg);
             }
         }
         bc_update_status_bar_visuals();
@@ -1447,7 +1447,7 @@ static void bc_register_configured_hotkey(int force) {
     UInt32 code = 0, mods = 0;
     NSString *lbl = @"";
     if (bc_parse_hotkey_spec(g_cfg_hotkey, &code, &mods, &lbl) != 0) {
-        fprintf(stderr, "bloodcast: invalid hotkey '%s'; use menu bar icon\n", g_cfg_hotkey);
+        fprintf(stderr, "claret: invalid hotkey '%s'; use menu bar icon\n", g_cfg_hotkey);
         g_hotkey_label = @"";
         bc_update_status_bar_visuals();
         return;
@@ -1457,7 +1457,7 @@ static void bc_register_configured_hotkey(int force) {
         g_hotkey_label = lbl;
     } else {
         g_hotkey_label = @"";
-        fprintf(stderr, "bloodcast: hotkey '%s' unavailable (status=%d); use menu bar icon\n", g_cfg_hotkey, (int)reg);
+        fprintf(stderr, "claret: hotkey '%s' unavailable (status=%d); use menu bar icon\n", g_cfg_hotkey, (int)reg);
     }
     bc_update_status_bar_visuals();
 }
@@ -1465,7 +1465,7 @@ static void bc_register_configured_hotkey(int force) {
 static void bc_build_panel(void) {
     bc_ensure_theme();
     CGFloat initH = BC_HEADER_H + BC_LIST_PAD * 2 + BC_ROW_H * BC_MAX_RESULTS;
-    g_panel = [[BloodCastPanel alloc] initWithContentRect:NSMakeRect(0, 0, g_panel_w, initH)
+    g_panel = [[ClaretPanel alloc] initWithContentRect:NSMakeRect(0, 0, g_panel_w, initH)
                                                 styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
@@ -1504,7 +1504,7 @@ static void bc_build_panel(void) {
     g_top_sheen.endPoint = CGPointMake(1.0, 0.5);
     [g_tint_view.layer addSublayer:g_top_sheen];
 
-    g_droplet_view = [[BloodCastDropletView alloc] initWithFrame:NSMakeRect(18, initH - 39, 20, 20)];
+    g_droplet_view = [[ClaretDropletView alloc] initWithFrame:NSMakeRect(18, initH - 39, 20, 20)];
     [vev addSubview:g_droplet_view];
 
     g_search_field = [[NSTextField alloc] initWithFrame:NSMakeRect(48, initH - 45, g_panel_w - 68, 30)];
@@ -1521,7 +1521,7 @@ static void bc_build_panel(void) {
 
     g_row_views = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
     for (uint32_t i = 0; i < BC_MAX_RESULTS; i++) {
-        BloodCastRowView *rv = [[BloodCastRowView alloc] initWithFrame:NSMakeRect(10, 0, g_panel_w - 20, BC_ROW_H) rowIndex:i];
+        ClaretRowView *rv = [[ClaretRowView alloc] initWithFrame:NSMakeRect(10, 0, g_panel_w - 20, BC_ROW_H) rowIndex:i];
         rv.hidden = YES;
         [vev addSubview:rv];
         [g_row_views addObject:rv];
@@ -1543,7 +1543,7 @@ static void bc_build_panel(void) {
 
 static void bc_setup_status_bar(void) {
     g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"BloodCast"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Claret"];
     NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(menuOpen:) keyEquivalent:@""];
     openItem.target = g_delegate;
     g_open_menu_item = openItem;
@@ -1587,7 +1587,7 @@ void bc_ui_apply_config(
 
         size_t plen = placeholder_ptr != NULL ? placeholder_len : 0;
         if (plen == 0) {
-            strcpy(g_cfg_placeholder, "BloodCast");
+            strcpy(g_cfg_placeholder, "Claret");
         } else {
             plen = bc_utf8_truncate_len((const char *)placeholder_ptr, plen, sizeof(g_cfg_placeholder) - 1);
             memcpy(g_cfg_placeholder, placeholder_ptr, plen);
@@ -1788,7 +1788,7 @@ int32_t bc_ui_init(uint32_t open_immediately) {
         g_result_targets = [NSMutableArray arrayWithCapacity:BC_MAX_RESULTS];
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        g_delegate = [[BloodCastDelegate alloc] init];
+        g_delegate = [[ClaretDelegate alloc] init];
         app.delegate = g_delegate;
         [app finishLaunching];
 
@@ -1941,7 +1941,7 @@ void bc_ui_render_results(uint32_t mode_flags) {
             g_selected = 0;
         }
         for (uint32_t i = 0; i < g_result_count; i++) {
-            BloodCastRowView *rv = g_row_views[i];
+            ClaretRowView *rv = g_row_views[i];
             NSString *nm = g_result_names[i];
             if (![rv.titleLabel.stringValue isEqualToString:nm]) {
                 rv.titleLabel.stringValue = nm;

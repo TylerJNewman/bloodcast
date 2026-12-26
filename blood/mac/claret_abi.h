@@ -1,5 +1,5 @@
-#ifndef BLOODCAST_ABI_H
-#define BLOODCAST_ABI_H
+#ifndef CLARET_ABI_H
+#define CLARET_ABI_H
 
 #include <stddef.h>
 #include <stdint.h>

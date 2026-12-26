@@ -1,11 +1,11 @@
 #import "mac/bc_internal.h"
 #import <Quartz/Quartz.h>
 
-@interface BloodCastQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
+@interface ClaretQuickLookController : NSObject <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (nonatomic, strong) NSURL *url;
 @end
 
-static BloodCastQuickLookController *g_ql_controller = nil;
+static ClaretQuickLookController *g_ql_controller = nil;
 static id g_ql_close_obs = nil;
 static id g_ql_key_monitor = nil;
 static uint64_t g_ql_open_gen = 0;
@@ -62,7 +62,7 @@ static void bc_ql_start_key_monitor(void) {
     }];
 }
 
-@implementation BloodCastQuickLookController
+@implementation ClaretQuickLookController
 
 - (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
     (void)panel;
@@ -406,7 +406,7 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
                             return;
                         }
                         if (g_ql_controller == nil) {
-                            g_ql_controller = [[BloodCastQuickLookController alloc] init];
+                            g_ql_controller = [[ClaretQuickLookController alloc] init];
                         }
                         g_ql_controller.url = [NSURL fileURLWithPath:path];
                         QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];

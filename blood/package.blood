@@ -1,6 +1,6 @@
 Package {
-    name: "bloodcast",
-    entry: "bloodcast.main",
+    name: "claret",
+    entry: "claret.main",
     deps: [
         Dep { name: "fuzzy", source: .Blood },
     ],
@@ -10,7 +10,7 @@ Package {
             include_dirs: ["."],
         },
         macos: Link {
-            c_sources: ["mac/bloodcast_bridge.c"],
+            c_sources: ["mac/claret_bridge.c"],
             c_flags: ["-std=c23", "-Wall", "-Wextra"],
         },
     },

@@ -3,9 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications}"
-APP_DIR="$INSTALL_DIR/BloodCast.app"
+APP_DIR="$INSTALL_DIR/Claret.app"
 LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
-PLIST_PATH="$LAUNCH_AGENTS_DIR/com.bloodcast.launcher.plist"
+PLIST_PATH="$LAUNCH_AGENTS_DIR/com.tylerjnewman.claret.plist"
 ENABLE_LAUNCH_AGENT=1
 OPEN_NOW=1
 
@@ -27,11 +27,11 @@ done
 bash "$ROOT_DIR/build.sh"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$ROOT_DIR/blood/bloodcast" "$APP_DIR/Contents/MacOS/bloodcast"
-cp "$ROOT_DIR/blood/libbloodcast_ui.dylib" "$APP_DIR/Contents/MacOS/libbloodcast_ui.dylib"
-chmod 755 "$APP_DIR/Contents/MacOS/bloodcast" "$APP_DIR/Contents/MacOS/libbloodcast_ui.dylib"
+cp "$ROOT_DIR/blood/claret" "$APP_DIR/Contents/MacOS/claret"
+cp "$ROOT_DIR/blood/libclaret_ui.dylib" "$APP_DIR/Contents/MacOS/libclaret_ui.dylib"
+chmod 755 "$APP_DIR/Contents/MacOS/claret" "$APP_DIR/Contents/MacOS/libclaret_ui.dylib"
 
-ICONSET_DIR="$(mktemp -d)/BloodCast.iconset"
+ICONSET_DIR="$(mktemp -d)/Claret.iconset"
 mkdir -p "$ICONSET_DIR"
 swift - "$ICONSET_DIR" <<'SWIFT'
 import AppKit
@@ -109,7 +109,7 @@ for (name, px) in sizes {
     try data.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name))
 }
 SWIFT
-iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/BloodCast.icns"
+iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/Claret.icns"
 rm -rf "$(dirname "$ICONSET_DIR")"
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
@@ -118,21 +118,25 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>BloodCast</string>
+    <string>Claret</string>
     <key>CFBundleDisplayName</key>
-    <string>BloodCast</string>
+    <string>Claret</string>
+    <key>CFBundleAlternateNames</key>
+    <array>
+        <string>BloodCast</string>
+    </array>
     <key>CFBundleIdentifier</key>
-    <string>com.bloodcast.launcher</string>
+    <string>com.tylerjnewman.claret</string>
     <key>CFBundleExecutable</key>
-    <string>bloodcast</string>
+    <string>claret</string>
     <key>CFBundleIconFile</key>
-    <string>BloodCast</string>
+    <string>Claret</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.7.0</string>
+    <string>0.8.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -141,16 +145,23 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - --identifier com.bloodcast.launcher "$APP_DIR" 2>/dev/null
+codesign --force --deep --sign - --identifier com.tylerjnewman.claret "$APP_DIR" 2>/dev/null
+
+OLD_PLIST="$LAUNCH_AGENTS_DIR/com.bloodcast.launcher.plist"
+if [[ "$ENABLE_LAUNCH_AGENT" == "1" && -f "$OLD_PLIST" ]]; then
+  launchctl bootout "gui/$(id -u)/com.bloodcast.launcher" 2>/dev/null || true
+  rm -f "$OLD_PLIST"
+  echo "Stopped BloodCast, the old name of this app. You can delete BloodCast.app."
+fi
 
 if [[ "$ENABLE_LAUNCH_AGENT" == "1" ]]; then
   mkdir -p "$LAUNCH_AGENTS_DIR" "$HOME/Library/Logs"
-  swift - "$PLIST_PATH" "$APP_DIR/Contents/MacOS/bloodcast" "$HOME/Library/Logs/bloodcast.log" "$HOME" <<'SWIFT'
+  swift - "$PLIST_PATH" "$APP_DIR/Contents/MacOS/claret" "$HOME/Library/Logs/claret.log" "$HOME" <<'SWIFT'
 import Foundation
 
 let args = CommandLine.arguments
 let plist: [String: Any] = [
-    "Label": "com.bloodcast.launcher",
+    "Label": "com.tylerjnewman.claret",
     "ProgramArguments": [args[2], "--ui", "--background"],
     "RunAtLoad": true,
     "StandardOutPath": args[3],
@@ -162,13 +173,13 @@ try data.write(to: URL(fileURLWithPath: args[1]))
 SWIFT
   plutil -lint "$PLIST_PATH" >/dev/null
   if [[ "$OPEN_NOW" == "1" ]]; then
-    launchctl bootout "gui/$(id -u)/com.bloodcast.launcher" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/com.tylerjnewman.claret" 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      launchctl print "gui/$(id -u)/com.bloodcast.launcher" >/dev/null 2>&1 || break
+      launchctl print "gui/$(id -u)/com.tylerjnewman.claret" >/dev/null 2>&1 || break
       sleep 0.2
     done
     launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
-    launchctl kickstart -k "gui/$(id -u)/com.bloodcast.launcher"
+    launchctl kickstart -k "gui/$(id -u)/com.tylerjnewman.claret"
   fi
 elif [[ "$OPEN_NOW" == "1" ]]; then
   open "$APP_DIR"

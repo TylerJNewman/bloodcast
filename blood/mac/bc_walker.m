@@ -144,7 +144,7 @@ typedef struct {
 static void bc_write_files_cache_bg(const char *home, size_t hlen, uint64_t walk_sig, const uint8_t *blob, size_t blob_len) {
     if (home == NULL || hlen == 0 || blob == NULL || blob_len < 4) return;
     char final_p[4096];
-    if (snprintf(final_p, sizeof(final_p), "%.*s/.local/state/bloodcast/files.bin", (int)hlen, home) >= (int)sizeof(final_p)) return;
+    if (snprintf(final_p, sizeof(final_p), "%.*s/.local/state/claret/files.bin", (int)hlen, home) >= (int)sizeof(final_p)) return;
     uint8_t hdr[16] = { 'B', 'C', 'F', 'I', 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     memcpy(hdr + 8, &walk_sig, 8);
     (void)bc_write_file_atomic(final_p, hdr, 16, blob, blob_len);

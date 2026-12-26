@@ -1,4 +1,4 @@
-namespace bloodcast
+namespace claret
 
 @repr(C)
 @derive(Copy)
@@ -338,7 +338,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
 
     let init_rc = MacUI.init(if open_immediately { 1u32 } else { 0u32 })
     if init_rc != 0 {
-        std.sys.Stdio.eprintln("bloodcast: failed to initialize macOS UI (status=${init_rc})")
+        std.sys.Stdio.eprintln("claret: failed to initialize macOS UI (status=${init_rc})")
         return 1u8
     }
     if !config_dir.is_empty() {
