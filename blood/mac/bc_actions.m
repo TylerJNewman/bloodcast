@@ -150,6 +150,19 @@ void bc_ql_handle_resign_active(void) {
     }
 }
 
+static NSString *bc_short_name(NSString *path) {
+    NSString *name = path.lastPathComponent;
+    return [name.pathExtension isEqualToString:@"app"] ? name.stringByDeletingPathExtension : name;
+}
+
+static NSString *bc_gone(NSString *path) {
+    return [NSString stringWithFormat:@"%@ is no longer there. It may have been moved or deleted.", bc_short_name(path)];
+}
+
+static NSString *bc_would_not(NSString *path, NSString *verb) {
+    return [NSString stringWithFormat:@"%@ would not %@.", bc_short_name(path), verb];
+}
+
 int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
     if (path_ptr == NULL || path_len == 0) {
         return -1;
@@ -159,13 +172,11 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, bc_gone(path));
                     return;
                 }
                 NSURL *url = [NSURL fileURLWithPath:path];
@@ -175,9 +186,7 @@ int32_t bc_ui_open_app(const uint8_t *path_ptr, size_t path_len) {
                                                       configuration:cfg
                                                   completionHandler:^(NSRunningApplication *app, NSError *err) {
                     if (err != nil || app == nil) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            bc_hide_app_if_panel_hidden();
-                        });
+                        bc_fail(gen, bc_would_not(path, @"open"));
                     } else {
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                             bc_hide_app_if_panel_hidden();
@@ -199,13 +208,11 @@ int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, bc_gone(path));
                     return;
                 }
                 NSURL *url = [NSURL fileURLWithPath:path];
@@ -215,9 +222,7 @@ int32_t bc_ui_open_path(const uint8_t *path_ptr, size_t path_len) {
                                          configuration:cfg
                                      completionHandler:^(NSRunningApplication *app, NSError *err) {
                     if (err != nil || app == nil) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            bc_hide_app_if_panel_hidden();
-                        });
+                        bc_fail(gen, bc_would_not(path, @"open"));
                     } else {
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                             bc_hide_app_if_panel_hidden();
@@ -255,15 +260,13 @@ int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
                 return -2;
             }
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 NSURL *url = web_url;
                 if (is_file) {
                     if (![[NSFileManager defaultManager] fileExistsAtPath:file_path]) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            bc_hide_app_if_panel_hidden();
-                        });
+                        bc_fail(gen, bc_gone(file_path));
                         return;
                     }
                     url = [NSURL fileURLWithPath:file_path];
@@ -274,9 +277,7 @@ int32_t bc_ui_open_url(const uint8_t *target_ptr, size_t target_len) {
                                          configuration:cfg
                                      completionHandler:^(NSRunningApplication *app, NSError *err) {
                     if (err != nil || app == nil) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            bc_hide_app_if_panel_hidden();
-                        });
+                        bc_fail(gen, is_file ? bc_would_not(file_path, @"open") : @"That link could not be opened.");
                     } else {
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                             bc_hide_app_if_panel_hidden();
@@ -298,6 +299,7 @@ int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
         if (script == nil || script.length == 0) {
             return -2;
         }
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 NSTask *task = [[NSTask alloc] init];
@@ -308,7 +310,18 @@ int32_t bc_ui_run_shell_cmd(const uint8_t *cmd_ptr, size_t cmd_len) {
                 task.standardOutput = devNull;
                 task.standardError = devNull;
                 NSError *err = nil;
-                [task launchAndReturnError:&err];
+                NSDate *began = [NSDate date];
+                NSString *asks = [script containsString:@"System Events"]
+                    ? @"To do that, allow Claret under Privacy & Security, Automation."
+                    : @"That command did not work.";
+                if (![task launchAndReturnError:&err]) {
+                    bc_fail(gen, asks);
+                    return;
+                }
+                [task waitUntilExit];
+                if (task.terminationStatus != 0 && -began.timeIntervalSinceNow < 5.0) {
+                    bc_fail(gen, asks);
+                }
             }
         });
     }
@@ -324,13 +337,11 @@ int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, bc_gone(path));
                     return;
                 }
                 NSTask *task = [[NSTask alloc] init];
@@ -342,9 +353,7 @@ int32_t bc_ui_open_text_file(const uint8_t *path_ptr, size_t path_len) {
                 task.standardError = devNull;
                 NSError *err = nil;
                 if (![task launchAndReturnError:&err]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, bc_would_not(path, @"open"));
                 } else {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                         bc_hide_app_if_panel_hidden();
@@ -365,13 +374,11 @@ int32_t bc_ui_reveal_path(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, bc_gone(path));
                     return;
                 }
                 NSURL *url = [NSURL fileURLWithPath:path];
@@ -391,7 +398,7 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
         if (path == nil || ![path hasPrefix:@"/"]) {
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         uint64_t my_gen = ++g_ql_open_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
@@ -402,7 +409,7 @@ int32_t bc_ui_quicklook_path(const uint8_t *path_ptr, size_t path_len) {
                             return;
                         }
                         if (!exists) {
-                            bc_hide_app_if_panel_hidden();
+                            bc_fail(gen, bc_gone(path));
                             return;
                         }
                         if (g_ql_controller == nil) {
@@ -512,13 +519,16 @@ int32_t bc_ui_open_with(const uint8_t *path_ptr, size_t path_len, const uint8_t 
         if (path == nil || app == nil) {
             return -1;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         [[NSWorkspace sharedWorkspace] openURLs:@[ [NSURL fileURLWithPath:path] ]
                            withApplicationAtURL:[NSURL fileURLWithPath:app]
                                   configuration:[NSWorkspaceOpenConfiguration configuration]
                               completionHandler:^(NSRunningApplication *opened, NSError *err) {
             (void)opened;
-            (void)err;
+            if (err != nil) {
+                bc_fail(gen, bc_would_not(path, @"open"));
+                return;
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 bc_hide_app_if_panel_hidden();
             });
@@ -537,6 +547,9 @@ int32_t bc_ui_quit_app(const uint8_t *path_ptr, size_t path_len) {
         BOOL asked = NO;
         for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle_id]) {
             asked = [app terminate] || asked;
+        }
+        if (!asked) {
+            bc_fail(++g_launch_gen, bc_would_not(path, @"quit"));
         }
         return asked ? 0 : -2;
     }
@@ -563,7 +576,11 @@ int32_t bc_ui_search_finder(const uint8_t *query_ptr, size_t query_len) {
     }
     @autoreleasepool {
         NSString *q = [[NSString alloc] initWithBytes:query_ptr length:query_len encoding:NSUTF8StringEncoding];
-        return q != nil && [[NSWorkspace sharedWorkspace] showSearchResultsForQueryString:q] ? 0 : -2;
+        BOOL ok = q != nil && [[NSWorkspace sharedWorkspace] showSearchResultsForQueryString:q];
+        if (!ok) {
+            bc_fail(++g_launch_gen, @"Finder could not start that search.");
+        }
+        return ok ? 0 : -2;
     }
 }
 
@@ -604,7 +621,7 @@ static int bc_copy_target_app_and_window_pid(pid_t target_pid, AXUIElementRef *o
     return 0;
 }
 
-static void bc_set_front_window_bg(pid_t target_pid, bc_screens_snap_t snap, double fx, double fy, double fw, double fh, int move_display) {
+static void bc_set_front_window_bg(uint64_t gen, pid_t target_pid, bc_screens_snap_t snap, double fx, double fy, double fw, double fh, int move_display) {
     @autoreleasepool {
         AXUIElementRef app = NULL;
         AXUIElementRef win = NULL;
@@ -612,6 +629,7 @@ static void bc_set_front_window_bg(pid_t target_pid, bc_screens_snap_t snap, dou
         if (rc != 0 || snap.count == 0) {
             if (win != NULL) CFRelease(win);
             if (app != NULL) CFRelease(app);
+            bc_fail(gen, @"There is no window to move.");
             return;
         }
         AXUIElementSetMessagingTimeout(win, 0.5f);
@@ -681,7 +699,10 @@ static void bc_set_front_window_bg(pid_t target_pid, bc_screens_snap_t snap, dou
         AXValueRef s_ref = AXValueCreate(kAXValueTypeCGSize, &ns);
         if (p_ref != NULL && s_ref != NULL) {
             AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
-            AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
+            AXError sized = AXUIElementSetAttributeValue(win, kAXSizeAttribute, s_ref);
+            if (sized != kAXErrorSuccess && sized != kAXErrorCannotComplete && move_display == 0) {
+                bc_fail(gen, @"This window can't be resized.");
+            }
             AXUIElementSetAttributeValue(win, kAXPositionAttribute, p_ref);
         }
         if (restore_enhanced) {
@@ -703,6 +724,7 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         }
         pid_t target_pid = g_prev_pid;
         if (target_pid <= 0 || target_pid == getpid()) {
+            bc_fail(++g_launch_gen, @"There is no window to move.");
             return -2;
         }
         NSArray<NSScreen *> *screens = [NSScreen screens];
@@ -716,8 +738,9 @@ static int bc_set_front_window(double fx, double fy, double fw, double fh, int m
         for (NSUInteger i = 0; i < snap.count; i++) {
             snap.visible[i] = screens[i].visibleFrame;
         }
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            bc_set_front_window_bg(target_pid, snap, fx, fy, fw, fh, move_display);
+            bc_set_front_window_bg(gen, target_pid, snap, fx, fy, fw, fh, move_display);
         });
         return 0;
     }
@@ -732,18 +755,17 @@ static int bc_close_captured_window_and_mission_control(void) {
         }
         pid_t target_pid = g_prev_pid;
         if (target_pid <= 0 || target_pid == getpid()) {
+            bc_fail(++g_launch_gen, @"There is no window to close.");
             return -2;
         }
-        g_launch_gen++;
+        uint64_t gen = ++g_launch_gen;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 AXUIElementRef app = NULL;
                 AXUIElementRef win = NULL;
                 int rc = bc_copy_target_app_and_window_pid(target_pid, &app, &win);
                 if (rc != 0) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, @"There is no window to close.");
                     return;
                 }
                 AXUIElementSetMessagingTimeout(win, 0.5f);
@@ -763,9 +785,7 @@ static int bc_close_captured_window_and_mission_control(void) {
                     NSURL *url = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
                     [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
                 } else {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        bc_hide_app_if_panel_hidden();
-                    });
+                    bc_fail(gen, @"This window can't be closed.");
                 }
             }
         });

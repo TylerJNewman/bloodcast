@@ -83,6 +83,8 @@ static void p_do(NSDictionary *c) {
     p_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if ([op isEqual:@"open"]) bc_request_show_panel();
     else if ([op isEqual:@"toggle"]) bc_toggle_panel();
+    else if ([op isEqual:@"open_missing"]) { bc_ui_hide(); const char *m = "/nowhere/Gone.app"; bc_ui_open_app((const uint8_t *)m, strlen(m)); }
+    else if ([op isEqual:@"system_uses"]) p_note(bc_system_uses_hotkey((UInt32)[c[@"code"] intValue], (UInt32)[c[@"mods"] intValue]) ? @"taken" : @"free", NULL, 0);
     else if ([op isEqual:@"type"]) {
         NSText *ed = bc_focus_search_editor(nil, NO, YES, NO);
         [(NSTextView *)ed insertText:c[@"text"] replacementRange:NSMakeRange(0, ed.string.length)];

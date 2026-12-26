@@ -10,6 +10,7 @@ pub enum ItemAction {
     EditConfig,
     ReloadConfig,
     ChangeHotkey,
+    ChangeLook,
     SetQuery { query: str },
 }
 
@@ -37,6 +38,7 @@ pub enum PanelMode {
     Actions { query: str, row: UiRow },
     OpenWith { query: str, row: UiRow },
     PickingHotkey,
+    PickingLook,
 }
 
 pub struct LauncherState {
@@ -68,6 +70,7 @@ pub enum LauncherEvent {
     TabBack,
     ScrollTo { first: u64 },
     HotkeyPicked { spec: str },
+    Failed { message: str },
     Quit,
 }
 
@@ -93,6 +96,9 @@ pub enum LauncherEffect {
     OpenWithApp { path: str, app: str },
     AskHotkey { message: str },
     SaveHotkey { spec: str },
+    RenderLooks,
+    SaveLook { look: str },
+    ShowFailure { message: str },
     Stop,
 }
 
@@ -105,6 +111,7 @@ pub fn cap_tabbable() -> u32 { 16u32 }
 pub fn cap_running() -> u32 { 32u32 }
 pub fn cap_shows_hotkey() -> u32 { 64u32 }
 pub fn cap_file() -> u32 { 128u32 }
+pub fn cap_look(id: u32) -> u32 { (id + 1u32) << 16u32 }
 
 pub fn max_result_rows() -> u64 { 8u64 }
 pub fn max_inline_files() -> u64 { 3u64 }
@@ -113,6 +120,7 @@ pub fn mode_flag_inline_files() -> u32 { 2u32 }
 pub fn mode_flag_new_user() -> u32 { 4u32 }
 pub fn mode_flag_actions() -> u32 { 8u32 }
 pub fn mode_flag_browsing() -> u32 { 16u32 }
+pub fn mode_flag_opening() -> u32 { 32u32 }
 pub fn max_recent_apps() -> u64 { 5u64 }
 pub fn min_opening_rows() -> u64 { 4u64 }
 pub fn new_user_opens() -> u64 { 5u64 }
@@ -200,6 +208,9 @@ pub fn row_action_of(kind: u8, target: str) -> Option<ItemAction> {
         if target == "change shortcut" {
             return .Some(ItemAction.ChangeHotkey)
         }
+        if target == "change look" {
+            return .Some(ItemAction.ChangeLook)
+        }
         if target == "show help" {
             return .Some(ItemAction.SetQuery { query: "help" })
         }
@@ -230,7 +241,13 @@ pub fn row_icon_id_of(action: ItemAction) -> u32 {
         ItemAction.OpenUrl { url } => {
             if contains_ci_bytes(url, "://") { 3u32 } else { 4u32 }
         }
-        ItemAction.RunShell { .. } => 5u32,
+        ItemAction.RunShell { cmd } => {
+            if cmd == sleep_cmd() { 28u32 }
+            else if cmd == screen_saver_cmd() { 29u32 }
+            else if cmd == dark_mode_cmd() { 30u32 }
+            else { 5u32 }
+        }
+        ItemAction.ChangeLook => 31u32,
         ItemAction.EnterFileSearch => 6u32,
         ItemAction.ChangeHotkey => 21u32,
         ItemAction.SetQuery { .. } => 22u32,
@@ -265,6 +282,7 @@ pub fn help_rows(mut rows: Vec<UiRow>) {
     rows.push(text_row("Search files only", "help:files"))
     rows.push(text_row("Browse folders", "help:folders"))
     rows.push(text_row("Preview or copy a file", "help:actions"))
+    rows.push(text_row("Change Claret's Look", "change look"))
     rows.push(text_row("Change Claret's Shortcut", "change shortcut"))
 }
 
@@ -293,6 +311,16 @@ pub fn action_rows(row: UiRow, running: bool, mut rows: Vec<UiRow>) {
     }
     if running && !row.target.ends_with("/Finder.app") {
         rows.push(text_row("Quit ${row.name}", "act:quit"))
+    }
+}
+
+pub fn look_rows(mut rows: Vec<UiRow>) {
+    rows.clear()
+    let names = look_names()
+    let i: u64 = 0u64
+    while i < names.len() {
+        rows.push(text_row(names[i], lower_ascii_str(names[i])))
+        i += 1u64
     }
 }
 
@@ -325,6 +353,7 @@ pub fn row_detail_of(kind: u8, target: str) -> str {
     else if target == "help:files" { "Type >" }
     else if target == "help:folders" { "Type ~/" }
     else if target == "help:actions" { "Press Command K on a file" }
+    else if target == "change look" { "Pick a symbol and color" }
     else if target == "act:open" { "Return" }
     else if target == "act:browse" { "Tab" }
     else if target == "act:reveal" { "Command Return" }
@@ -363,7 +392,7 @@ pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str
     if (mode_flags & mode_flag_actions()) != 0u32 && kind == 0u8 { "↑↓ to choose  ·  Return to open with this app  ·  Esc to go back" }
     else if kind == 0u8 {
         let open = if running { "Return to switch" } else { "Return to open" }
-        if (mode_flags & mode_flag_new_user()) != 0u32 { open } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
+        if (mode_flags & mode_flag_opening()) != 0u32 { open } else if running { "${open}  ·  Command K to quit or more" } else { "${open}  ·  Command K for more" }
     }
     else if kind == 2u8 { "Return to open  ·  Command K to preview, copy or more" }
     else if kind == 3u8 {
@@ -382,6 +411,7 @@ pub fn row_keys_of(kind: u8, target: str, running: bool, mode_flags: u32) -> str
     else if target == "help:folders" { "Return to browse folders  ·  Esc to go back" }
     else if target == "help:actions" { "Return to pick a file  ·  Esc to go back" }
     else if target == "change shortcut" { "Return to change shortcut" }
+    else if target == "change look" { "Return to see the looks" }
     else { "Return to run" }
 }
 
@@ -417,6 +447,9 @@ pub fn row_caps_of(kind: u8, target: str) -> u32 {
             }
             ItemAction.ChangeHotkey => {
                 caps |= cap_shows_hotkey() | icon_bits
+            }
+            ItemAction.ChangeLook => {
+                caps |= icon_bits
             }
             ItemAction.OpenApp { .. } => {
                 caps |= cap_dismiss_on_activate() | cap_revealable() | cap_copyable() | cap_quicklookable()
@@ -459,6 +492,7 @@ pub fn should_record_usage_for_action(norm_q: str, action: ItemAction) -> bool {
         ItemAction.EditConfig => false,
         ItemAction.ReloadConfig => false,
         ItemAction.ChangeHotkey => false,
+        ItemAction.ChangeLook => false,
         ItemAction.SetQuery { .. } => false,
         _ => true,
     }
@@ -542,6 +576,8 @@ pub fn decode_ui_event(ev: UiEvent, qstr: str, now_ts: u64, cfg_stamp: u64) -> L
         LauncherEvent.TabBack
     } else if ev.kind == 19u32 {
         LauncherEvent.ScrollTo { first: ev.row_index.to_u64() }
+    } else if ev.kind == 20u32 {
+        LauncherEvent.Failed { message: qstr.clone() }
     } else if ev.kind == 17u32 {
         LauncherEvent.HotkeyPicked { spec: qstr.clone() }
     } else {
@@ -555,6 +591,7 @@ priv fn active_query_of(mode: PanelMode) -> str {
         PanelMode.Actions { query, .. } => query.clone(),
         PanelMode.OpenWith { query, .. } => query.clone(),
         PanelMode.PickingHotkey => "",
+        PanelMode.PickingLook => "",
         PanelMode.Hidden { .. } => "",
     }
 }
@@ -611,6 +648,12 @@ priv fn activate_row(mut state: LauncherState, row: UiRow, now_ts: u64, mut out:
                 state.mode = PanelMode.PickingHotkey
                 out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
                 out.push(LauncherEffect.AskHotkey { message: "Hold ⌘, ⌥ or ⌃ and press a key. Esc keeps the one you have." })
+            }
+            ItemAction.ChangeLook => {
+                state.mode = PanelMode.PickingLook
+                state.scroll = 0u64
+                out.push(LauncherEffect.SyncQuery { query: "", select_all: false })
+                out.push(LauncherEffect.RenderLooks)
             }
             ItemAction.ReloadConfig => {
                 state.mode = PanelMode.Hidden { resume_query: "", dismissed_at: 0u64 }
@@ -796,7 +839,15 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
             if state.mode is PanelMode.Visible { query } {
                 state.scroll = first
                 out.push(LauncherEffect.RenderQuery { query: query.clone() })
+            } else if state.mode is PanelMode.PickingLook {
+                state.scroll = first
+                out.push(LauncherEffect.RenderLooks)
             }
+        }
+        LauncherEvent.Failed { message } => {
+            go_to_query(mut state, "", false, mut out)
+            out.push(LauncherEffect.ShowFailure { message: message.clone() })
+            out.push(LauncherEffect.PresentPanel)
         }
         LauncherEvent.HotkeyPicked { spec } => {
             if state.mode is PanelMode.PickingHotkey {
@@ -817,7 +868,10 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
                 }
             } else if row_index < rows.len() {
                 state.cur_ts = now_ts
-                if state.mode is PanelMode.OpenWith { row, .. } {
+                if state.mode is PanelMode.PickingLook {
+                    out.push(LauncherEffect.SaveLook { look: rows[row_index].target.clone() })
+                    out.push(LauncherEffect.RenderLooks)
+                } else if state.mode is PanelMode.OpenWith { row, .. } {
                     close_with(mut state, LauncherEffect.OpenWithApp { path: row.target.clone(), app: rows[row_index].target.clone() }, mut out)
                 } else if acted_row_of(state.mode) is .Some(acted) {
                     if rows[row_index].target == "act:openwith" {
@@ -837,7 +891,7 @@ pub fn step_launcher(mut state: LauncherState, ev: LauncherEvent, rows: Vec<UiRo
             }
         }
         LauncherEvent.RowSecondary { op, row_index, now_ts } => {
-            if row_index < rows.len() {
+            if row_index < rows.len() && !(state.mode is PanelMode.PickingLook) {
                 state.cur_ts = now_ts
                 if acted_row_of(state.mode) is .Some(acted) {
                     run_secondary(mut state, op, acted, now_ts, mut out)

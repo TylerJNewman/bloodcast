@@ -19,6 +19,7 @@ extern service MacUI {
         has_bg: u32,
         placeholder: [u8],
         panel_width: u32,
+        look: u32,
     ) = "bc_ui_apply_config";
     fn set_walk_config(
         use_defaults: u32,
@@ -83,6 +84,7 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
         if cfg.has_bg { 1u32 } else { 0u32 },
         cfg.placeholder,
         cfg.panel_width,
+        look_id_of(cfg.look) ?? 0u32,
     )
     let folders_s = join_lines(cfg.extra_folders)
     let skips_s = join_lines(cfg.extra_skips)
@@ -96,7 +98,7 @@ priv fn apply_ui_config(cfg: Config, walk_sig: u64) needs { MacUI } {
 
 priv fn push_ui_rows(rows: Vec<UiRow>, recent_apps: Vec<str>, previous_first: bool, mode_flags: u32) needs { MacUI } {
     MacUI.clear_results()
-    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
+    let choose = if (mode_flags & mode_flag_new_user()) != 0u32 && (mode_flags & mode_flag_opening()) == 0u32 && rows.len() > 1u64 { "↑↓ to choose  ·  " } else { "" }
     let browsing = (mode_flags & mode_flag_browsing()) != 0u32
     let file_actions = false
     let k: u64 = 0u64
@@ -270,6 +272,9 @@ priv fn render_ui_query(
     if boosts.map.len() < new_user_opens() {
         mode_flags |= mode_flag_new_user()
     }
+    if qstr.is_empty() {
+        mode_flags |= mode_flag_opening()
+    }
     MacUI.set_title("")
     let found: u64 = 0u64
     let total: u64 = 0u64
@@ -310,6 +315,23 @@ priv fn render_ui_query(
     }
     MacUI.set_note(list_note(mode_flags, first, rows.len(), found), first.to_u32(), total.to_u32())
     push_ui_rows(rows, recent_apps, previous_first, mode_flags)
+}
+
+priv fn render_looks(current: str, scroll: u64, mut rows: Vec<UiRow>) needs { MacUI } {
+    look_rows(mut rows)
+    let total = rows.len()
+    let first = scroll_start(scroll, total)
+    keep_rows_from(first, mut rows)
+    MacUI.set_title("Choose a look")
+    MacUI.set_note("${first + 1u64}–${first + rows.len()} of ${total}", first.to_u32(), total.to_u32())
+    MacUI.clear_results()
+    let i: u64 = 0u64
+    while i < rows.len() {
+        let detail = if rows[i].target == current { "Current" } else { "" }
+        MacUI.push_result(1u8, cap_look((first + i).to_u32()), rows[i].name, rows[i].target, detail, "↑↓ to choose  ·  Return to use this look  ·  Esc to go back", 0i64)
+        i += 1u64
+    }
+    MacUI.render_results(mode_flag_actions())
 }
 
 priv fn ingest_file_snapshot() -> Option<FileIndex> needs { MacUI } {
@@ -527,7 +549,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                     if MacUI.try_hotkey(spec) != 0 {
                         MacUI.show_notice("Another app already uses ${label}. Press a different one.", 1u32)
                     } else {
-                        let saved = save_hotkey(config_path, spec)
+                        let saved = save_config_line(config_path, "hotkey", spec)
                         if saved {
                             state.cfg = load_config(config_path)
                             state.last_cfg_stamp = MacUI.config_stamp(config_path)
@@ -539,6 +561,25 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         MacUI.set_title("")
                         MacUI.show_notice(if saved { "Done. ${label} now opens Claret." } else { "${label} works until you quit. Claret could not save it." }, 0u32)
                     }
+                }
+                LauncherEffect.RenderLooks => {
+                    render_looks(state.cfg.look, state.scroll, mut rows)
+                }
+                LauncherEffect.SaveLook { look } => {
+                    if save_config_line(config_path, "look", look) {
+                        state.cfg = load_config(config_path)
+                        state.last_cfg_stamp = MacUI.config_stamp(config_path)
+                        if !config_dir.is_empty() {
+                            MacUI.watch_config(config_dir)
+                        }
+                    } else {
+                        state.cfg.look = look.clone()
+                    }
+                    apply_ui_config(state.cfg, state.walk_sig)
+                }
+                LauncherEffect.ShowFailure { message } => {
+                    rows.clear()
+                    MacUI.show_notice(message, 0u32)
                 }
                 LauncherEffect.PresentPanel => {
                     MacUI.present_panel()
@@ -631,6 +672,7 @@ priv fn run_ui(home: str, frec_path: str, allow_missing: bool, open_immediately:
                         ItemAction.EnterFileSearch => -1,
                         ItemAction.ReloadConfig => -1,
                         ItemAction.ChangeHotkey => -1,
+                        ItemAction.ChangeLook => -1,
                         ItemAction.SetQuery { .. } => -1,
                     }
                     if act_rc == 0 {

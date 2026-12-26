@@ -12,6 +12,10 @@ Claret (called BloodCast until v0.7.0) is a fast macOS launcher and Spotlight-fr
 - Shows up to three matching files under the apps once you type three characters.
 - Searches user files when you type `>` (or choose `Search Files`) using a background walker that caches to `~/.local/state/claret/files.bin` (`0600`) and refreshes `Desktop` and `Downloads` asynchronously on open. Supports diacritics, macOS NFD paths, Damerau-1 typo fallback, noise-file downranking, slash paths (`> downloads/pdf`), space-separated folder and filename terms in any order (`> downloads invoice` or `> invoice downloads`), and acronyms (`> lphl`).
 - Browses any directory live when you type `~/` or `/`.
+- Opens a file with any app that can read it, and quits running apps, from `Cmd+K`.
+- Has 10 looks to choose from, each a symbol with a matching color: type `look` and press `Return`.
+- Runs everyday Mac commands: `Sleep`, `Start Screen Saver`, and `Toggle Dark Mode`.
+- Comes back and says what went wrong when an app or file can't be opened.
 - Includes built-in window tiling commands, `Cmd+Y` Quick Look previews, Finder reveal, and live-reloaded user config (`~/.config/claret/config.tsv`) for themes, hotkeys, extra folders, and custom commands, with zero network requests.
 
 ## Basic metrics
@@ -62,17 +66,24 @@ cd claret
 
 `install-app.sh` builds `~/Applications/Claret.app`, installs a `RunAtLoad` LaunchAgent, and starts Claret in the background. Pass `--no-launch-agent` or `--no-open` to skip either step.
 
-To use `Cmd+Space` when Spotlight already holds it, disable Show Spotlight search under System Settings, Keyboard, Keyboard Shortcuts, Spotlight. Window commands require Accessibility permission under System Settings, Privacy & Security, Accessibility.
+If Spotlight already uses `Cmd+Space`, Claret opens with `Option+Space` instead, and says so on its opening screen. To use `Cmd+Space`, disable Show Spotlight search under System Settings, Keyboard, Keyboard Shortcuts, Spotlight, then press `Cmd+R` in Claret. The first time you use `Toggle Dark Mode`, macOS asks whether Claret may control System Events. Window commands require Accessibility permission under System Settings, Privacy & Security, Accessibility.
 
 ## Customize
 
 To change the key that opens Claret, type `shortcut`, press `Return`, and press the new keys. Claret refuses keys that other apps rely on, such as `Cmd+C`.
+
+To change the symbol and color, type `look`, press `Return`, and pick one. It changes right away.
 
 For everything else, press `Cmd+,` in Claret, run `Edit Config`, or choose **Edit Config...** from the menu bar icon. Claret creates a commented `~/.config/claret/config.tsv` and opens it in your default text editor. Saving the file applies changes automatically (or press `Cmd+R`):
 
 ```tsv
 # Global shortcut: cmd+space, opt+space, ctrl+space, cmd+shift+space, opt+k, none
 hotkey	opt+space
+
+# Symbol and color: claret (default), water, rain, sun, honey, leaf, ember, moon, blossom, pearl
+# With a theme below, the look keeps its symbol and color and the theme sets the background.
+# An accent color below replaces the look's color.
+look	claret
 
 # Theme preset: blood (default), slate, midnight, amber, emerald, light
 theme	slate

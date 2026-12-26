@@ -73,10 +73,10 @@ void bc_ui_apply_config(
     const uint8_t *hotkey_ptr, size_t hotkey_len,
     uint32_t theme_id, uint32_t accent_rgb, uint32_t has_accent,
     uint32_t bg_rgb, uint32_t has_bg,
-    const uint8_t *placeholder_ptr, size_t placeholder_len, uint32_t panel_width
+    const uint8_t *placeholder_ptr, size_t placeholder_len, uint32_t panel_width, uint32_t look
 ) {
     if (bc_load_ui_dylib() != 0) return;
-    g_api->apply_config(hotkey_ptr, hotkey_len, theme_id, accent_rgb, has_accent, bg_rgb, has_bg, placeholder_ptr, placeholder_len, panel_width);
+    g_api->apply_config(hotkey_ptr, hotkey_len, theme_id, accent_rgb, has_accent, bg_rgb, has_bg, placeholder_ptr, placeholder_len, panel_width, look);
 }
 
 void bc_ui_set_walk_config(

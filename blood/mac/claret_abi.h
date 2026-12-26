@@ -29,6 +29,7 @@ enum {
     BC_EV_HOTKEY = 17,
     BC_EV_COPY_FILE = 18,
     BC_EV_SCROLL = 19,
+    BC_EV_FAILED = 20,
 };
 
 enum {
@@ -55,6 +56,7 @@ enum {
     BC_MODE_NEW_USER = 1u << 2,
     BC_MODE_ACTIONS = 1u << 3,
     BC_MODE_BROWSING = 1u << 4,
+    BC_MODE_OPENING = 1u << 5,
 };
 
 typedef struct {
@@ -75,7 +77,8 @@ typedef struct {
         uint32_t has_bg,
         const uint8_t *placeholder_ptr,
         size_t placeholder_len,
-        uint32_t panel_width
+        uint32_t panel_width,
+        uint32_t look
     );
     void (*set_walk_config)(
         uint32_t use_defaults,
@@ -169,7 +172,8 @@ void bc_ui_apply_config(
     uint32_t has_bg,
     const uint8_t *placeholder_ptr,
     size_t placeholder_len,
-    uint32_t panel_width
+    uint32_t panel_width,
+    uint32_t look
 );
 void bc_ui_set_walk_config(
     uint32_t use_defaults,
